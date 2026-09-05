@@ -1,0 +1,23 @@
+{
+  "name": "discord-join-admin-notifier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Notify a Discord administrator when a new member joins and log the event to Supabase.",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "check": "node scripts/check-syntax.js && node --test",
+    "test": "node --test",
+    "invite": "node scripts/create-invite-url.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.57.4",
+    "discord.js": "14.27.0",
+    "dotenv": "17.2.2"
+  }
+}

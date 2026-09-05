@@ -1,0 +1,104 @@
+const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+
+function required(env, key, errors) {
+  const value = env[key]?.trim();
+
+  if (!value) {
+    errors.push(`${key} is required.`);
+    return "";
+  }
+
+  return value;
+}
+
+function optionalSnowflake(env, key, errors) {
+  const value = env[key]?.trim() ?? "";
+
+  if (value && !SNOWFLAKE_PATTERN.test(value)) {
+    errors.push(`${key} must be a 17-20 digit Discord ID.`);
+  }
+
+  return value || null;
+}
+
+function parseBoolean(value, fallback, key, errors) {
+  if (value === undefined || value.trim() === "") {
+    return fallback;
+  }
+
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+
+  errors.push(`${key} must be either true or false.`);
+  return fallback;
+}
+
+function parsePort(value, errors) {
+  const raw = value?.trim() || "3000";
+  const port = Number(raw);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    errors.push("PORT must be a whole number between 1 and 65535.");
+    return 3000;
+  }
+
+  return port;
+}
+
+function validateHttpUrl(value, key, errors) {
+  if (!value) return;
+
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      errors.push(`${key} must use http:// or https://.`);
+    }
+  } catch {
+    errors.push(`${key} must be a valid URL.`);
+  }
+}
+
+export function loadConfig(env = process.env) {
+  const errors = [];
+  const discordToken = required(env, "DISCORD_BOT_TOKEN", errors);
+  const supabaseUrl = required(env, "SUPABASE_URL", errors);
+  const supabaseServiceRoleKey = required(
+    env,
+    "SUPABASE_SERVICE_ROLE_KEY",
+    errors,
+  );
+
+  const guildId = optionalSnowflake(env, "DISCORD_GUILD_ID", errors);
+  const adminUserId = optionalSnowflake(env, "ADMIN_USER_ID", errors);
+  const adminLogChannelId = optionalSnowflake(
+    env,
+    "ADMIN_LOG_CHANNEL_ID",
+    errors,
+  );
+
+  if (!adminUserId && !adminLogChannelId) {
+    errors.push(
+      "Set ADMIN_USER_ID, ADMIN_LOG_CHANNEL_ID, or both so the bot has somewhere to send alerts.",
+    );
+  }
+
+  validateHttpUrl(supabaseUrl, "SUPABASE_URL", errors);
+
+  const config = {
+    discordToken,
+    guildId,
+    adminUserId,
+    adminLogChannelId,
+    supabaseUrl,
+    supabaseServiceRoleKey,
+    ignoreBots: parseBoolean(env.IGNORE_BOTS, true, "IGNORE_BOTS", errors),
+    port: parsePort(env.PORT, errors),
+  };
+
+  if (errors.length > 0) {
+    throw new Error(`Invalid configuration:\n- ${errors.join("\n- ")}`);
+  }
+
+  return Object.freeze(config);
+}
