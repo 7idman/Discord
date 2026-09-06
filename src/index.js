@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Client, Events, GatewayIntentBits } from "discord.js";
 import { loadConfig } from "./config.js";
 import { notifyAdmin } from "./discordNotification.js";
+import { trackDiscordReadiness } from "./discordReadiness.js";
 import { startHealthServer } from "./healthServer.js";
 import { buildMemberJoinRecord } from "./memberEvent.js";
 import { createSupabaseLogger } from "./supabaseLogger.js";
@@ -24,10 +25,11 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
 });
 
+trackDiscordReadiness(client, state);
+
 const healthServer = startHealthServer({ port: config.port, state });
 
 client.once(Events.ClientReady, (readyClient) => {
-  state.discordReady = true;
   console.info(
     `Discord bot ready as ${readyClient.user.tag} in ${readyClient.guilds.cache.size} server(s).`,
   );
@@ -97,14 +99,6 @@ client.on(Events.GuildMemberAdd, (member) => {
 
 client.on(Events.Error, (error) => {
   console.error(`Discord client error: ${errorMessage(error)}`);
-});
-
-client.on(Events.ShardReady, () => {
-  state.discordReady = true;
-});
-
-client.on(Events.ShardDisconnect, () => {
-  state.discordReady = false;
 });
 
 let shuttingDown = false;

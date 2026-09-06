@@ -26,6 +26,9 @@ create index if not exists discord_member_events_user_id_idx
 
 alter table public.discord_member_events enable row level security;
 
+-- Explicit grants support projects without automatic Data API table access.
+grant select, insert on table public.discord_member_events to service_role;
+
 comment on table public.discord_member_events is
   'Server-side audit log of Discord member joins and admin alert delivery results.';
 
