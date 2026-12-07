@@ -33,16 +33,17 @@ test("allows either admin destination by itself", () => {
   assert.equal(config.adminLogChannelId, validEnv.ADMIN_LOG_CHANNEL_ID);
 });
 
-test("rejects configuration with no admin destination", () => {
-  assert.throws(
-    () =>
-      loadConfig({
-        ...validEnv,
-        ADMIN_USER_ID: "",
-        ADMIN_LOG_CHANNEL_ID: "",
-      }),
-    /somewhere to send alerts/,
-  );
+test("allows omitting static admin destinations when using dynamic routes", () => {
+  const config = loadConfig({
+    ...validEnv,
+    DISCORD_GUILD_ID: "",
+    ADMIN_USER_ID: "",
+    ADMIN_LOG_CHANNEL_ID: "",
+  });
+
+  assert.equal(config.guildId, null);
+  assert.equal(config.adminUserId, null);
+  assert.equal(config.adminLogChannelId, null);
 });
 
 test("rejects malformed Discord IDs, booleans, URLs, and ports together", () => {
@@ -51,12 +52,14 @@ test("rejects malformed Discord IDs, booleans, URLs, and ports together", () => 
       loadConfig({
         ...validEnv,
         DISCORD_GUILD_ID: "not-an-id",
+        ADMIN_LOG_CHANNEL_ID: "bad-channel",
         IGNORE_BOTS: "sometimes",
         SUPABASE_URL: "not-a-url",
         PORT: "70000",
       }),
     (error) => {
       assert.match(error.message, /DISCORD_GUILD_ID/);
+      assert.match(error.message, /ADMIN_LOG_CHANNEL_ID/);
       assert.match(error.message, /IGNORE_BOTS/);
       assert.match(error.message, /SUPABASE_URL/);
       assert.match(error.message, /PORT/);

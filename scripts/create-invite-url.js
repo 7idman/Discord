@@ -12,6 +12,6 @@ if (!applicationId || !/^\d{17,20}$/.test(applicationId)) {
 const url = new URL("https://discord.com/oauth2/authorize");
 url.searchParams.set("client_id", applicationId);
 url.searchParams.set("permissions", "19456");
-url.searchParams.set("scope", "bot");
+url.searchParams.set("scope", "bot applications.commands");
 
 console.info(url.toString());

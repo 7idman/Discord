@@ -77,12 +77,6 @@ export function loadConfig(env = process.env) {
     errors,
   );
 
-  if (!adminUserId && !adminLogChannelId) {
-    errors.push(
-      "Set ADMIN_USER_ID, ADMIN_LOG_CHANNEL_ID, or both so the bot has somewhere to send alerts.",
-    );
-  }
-
   validateHttpUrl(supabaseUrl, "SUPABASE_URL", errors);
 
   const config = {
