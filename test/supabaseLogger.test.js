@@ -10,21 +10,22 @@ async function readBody(request) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-test("checks tables, inserts member joins, and manages routes through Supabase REST", async (context) => {
+test("checks tables, inserts member joins, and manages global settings & monitored servers", async (context) => {
   const requests = [];
-  const sampleRouteRow = {
-    route_id: "90f92e4e-9e52-42b7-bce6-0fda55740fe3",
-    source_guild_id: "111111111111111111",
-    source_guild_name: "Source Server",
+  const sampleSetting = {
+    setting_key: "global_destination",
     destination_guild_id: "222222222222222222",
     destination_guild_name: "Admins Server",
     destination_channel_id: "333333333333333333",
     destination_channel_name: "admins-private",
-    admin_user_id: null,
-    configured_by_user_id: "444444444444444444",
-    enabled: true,
-    created_at: "2026-12-07T00:00:00Z",
+    admin_user_id: "444444444444444444",
+    updated_by_user_id: "444444444444444444",
     updated_at: "2026-12-07T00:00:00Z",
+  };
+  const sampleServer = {
+    guild_id: "111111111111111111",
+    guild_name: "Source Server",
+    added_at: "2026-12-07T00:00:00Z",
   };
 
   const server = createServer(async (request, response) => {
@@ -38,30 +39,36 @@ test("checks tables, inserts member joins, and manages routes through Supabase R
       body,
     });
 
-    if (
-      request.method === "GET" &&
-      request.url.startsWith("/rest/v1/discord_notification_routes")
-    ) {
-      response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify([sampleRouteRow]));
+    if (request.url.startsWith("/rest/v1/discord_bot_settings")) {
+      if (request.method === "GET") {
+        const isSingle = request.headers.accept?.includes(
+          "application/vnd.pgrst.object+json",
+        );
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify(isSingle ? sampleSetting : [sampleSetting]),
+        );
+        return;
+      }
+
+      if (request.method === "POST") {
+        response.writeHead(201, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(sampleSetting));
+        return;
+      }
+
+      response.writeHead(204);
+      response.end();
       return;
     }
 
-    if (
-      request.method === "POST" &&
-      request.url.startsWith("/rest/v1/discord_notification_routes")
-    ) {
-      response.writeHead(201, { "Content-Type": "application/json" });
-      response.end(JSON.stringify(sampleRouteRow));
-      return;
-    }
-
-    if (
-      request.method === "DELETE" &&
-      request.url.startsWith("/rest/v1/discord_notification_routes")
-    ) {
-      response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify([sampleRouteRow]));
+    if (request.url.startsWith("/rest/v1/discord_monitored_servers")) {
+      response.writeHead(request.method === "POST" ? 201 : 200, {
+        "Content-Type": "application/json",
+      });
+      response.end(
+        request.method === "DELETE" ? "" : JSON.stringify([sampleServer]),
+      );
       return;
     }
 
@@ -91,34 +98,31 @@ test("checks tables, inserts member joins, and manages routes through Supabase R
 
   await logger.verifyConnection();
   await logger.logMemberJoin(row);
-  const routes = await logger.listRoutes();
-  const upserted = await logger.upsertRoute({
-    routeId: sampleRouteRow.route_id,
-    sourceGuildId: sampleRouteRow.source_guild_id,
-    sourceGuildName: sampleRouteRow.source_guild_name,
-    destinationGuildId: sampleRouteRow.destination_guild_id,
-    destinationGuildName: sampleRouteRow.destination_guild_name,
-    destinationChannelId: sampleRouteRow.destination_channel_id,
-    destinationChannelName: sampleRouteRow.destination_channel_name,
-    adminUserId: null,
-    configuredByUserId: sampleRouteRow.configured_by_user_id,
+  const setting = await logger.getGlobalDestination();
+  const savedSetting = await logger.saveGlobalDestination({
+    destinationGuildId: sampleSetting.destination_guild_id,
+    destinationGuildName: sampleSetting.destination_guild_name,
+    destinationChannelId: sampleSetting.destination_channel_id,
+    destinationChannelName: sampleSetting.destination_channel_name,
+    adminUserId: sampleSetting.admin_user_id,
+    updatedByUserId: sampleSetting.updated_by_user_id,
   });
-  const deleted = await logger.deleteRoute({
-    sourceGuildId: sampleRouteRow.source_guild_id,
-    destinationChannelId: sampleRouteRow.destination_channel_id,
-  });
+  await logger.clearGlobalDestination();
+  const servers = await logger.listMonitoredServers();
+  const upsertedServers = await logger.upsertMonitoredServers([
+    { guildId: sampleServer.guild_id, guildName: sampleServer.guild_name },
+  ]);
+  await logger.deleteMonitoredServers([sampleServer.guild_id]);
 
-  assert.equal(routes.length, 1);
-  assert.equal(routes[0].sourceGuildId, sampleRouteRow.source_guild_id);
-  assert.equal(upserted.destinationChannelId, sampleRouteRow.destination_channel_id);
-  assert.equal(deleted.length, 1);
+  assert.equal(setting.destinationChannelId, sampleSetting.destination_channel_id);
+  assert.equal(savedSetting.destinationGuildId, sampleSetting.destination_guild_id);
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0].guildId, sampleServer.guild_id);
+  assert.equal(upsertedServers.length, 1);
 
-  assert.equal(requests[0].method, "GET");
   assert.match(requests[0].url, /^\/rest\/v1\/discord_member_events/);
-  assert.equal(requests[1].method, "GET");
-  assert.match(requests[1].url, /^\/rest\/v1\/discord_notification_routes/);
-  assert.equal(requests[2].method, "POST");
-  assert.deepEqual(JSON.parse(requests[2].body), row);
+  assert.match(requests[1].url, /^\/rest\/v1\/discord_bot_settings/);
+  assert.match(requests[2].url, /^\/rest\/v1\/discord_monitored_servers/);
 
   for (const request of requests) {
     assert.equal(request.apiKey, "server-only-test-key");

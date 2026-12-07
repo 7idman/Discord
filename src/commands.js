@@ -3,13 +3,11 @@ import {
   ChannelType,
   InteractionContextType,
   MessageFlags,
-  PermissionFlagsBits,
   SlashCommandBuilder,
 } from "discord.js";
 import { notifyAdmin } from "./discordNotification.js";
 
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
-const AUTOCOMPLETE_FETCH_TIMEOUT_MS = 1_200;
 const DESTINATION_CHANNEL_TYPES = [
   ChannelType.GuildText,
   ChannelType.GuildAnnouncement,
@@ -19,24 +17,16 @@ const DESTINATION_CHANNEL_TYPES = [
 
 export const COMMAND_DEFINITIONS = [
   new SlashCommandBuilder()
-    .setName("notify-link")
+    .setName("set-destination")
     .setDescription(
-      "Forward member joins from another server into a private admin channel here.",
+      "Set the channel where join alerts from all monitored servers (up to 40) are sent.",
     )
     .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption((option) =>
-      option
-        .setName("source_server")
-        .setDescription("Server ID or name where new members join")
-        .setRequired(true)
-        .setAutocomplete(true),
-    )
     .addChannelOption((option) =>
       option
-        .setName("destination_channel")
+        .setName("channel")
         .setDescription(
-          "Private admin channel in this server (defaults to the current channel)",
+          "Destination text channel or thread (defaults to the current channel)",
         )
         .addChannelTypes(...DESTINATION_CHANNEL_TYPES)
         .setRequired(false),
@@ -44,71 +34,111 @@ export const COMMAND_DEFINITIONS = [
     .addUserOption((option) =>
       option
         .setName("admin_dm_user")
-        .setDescription("Optional admin user to also notify by DM")
+        .setDescription("Optional user to also receive join alerts by DM")
         .setRequired(false),
     ),
 
   new SlashCommandBuilder()
-    .setName("notify-unlink")
+    .setName("clear-destination")
     .setDescription(
-      "Stop forwarding join notifications from a source server.",
+      "Clear the slash-command destination and revert to .env defaults (if set).",
     )
-    .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption((option) =>
-      option
-        .setName("source_server")
-        .setDescription("Linked source server ID or name to unlink")
-        .setRequired(true)
-        .setAutocomplete(true),
-    )
-    .addChannelOption((option) =>
-      option
-        .setName("destination_channel")
-        .setDescription(
-          "Specific destination channel to unlink (optional when unambiguous)",
-        )
-        .addChannelTypes(...DESTINATION_CHANNEL_TYPES)
-        .setRequired(false),
-    ),
+    .setContexts(InteractionContextType.Guild),
 
   new SlashCommandBuilder()
     .setName("notify-status")
     .setDescription(
-      "Show cross-server join alert routes and permission checks for this server.",
+      "Show the active destination channel and monitored source servers (up to 40).",
     )
-    .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setContexts(InteractionContextType.Guild),
 
   new SlashCommandBuilder()
     .setName("notify-test")
     .setDescription(
-      "Send a test join notification (with @mention and admin status) to verify delivery.",
+      "Send a test join notification (with @mention and admin status) to the destination.",
     )
     .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption((option) =>
       option
         .setName("source_server")
-        .setDescription("Linked source server to simulate a join from")
+        .setDescription("Optional monitored server to simulate a join from")
         .setRequired(false)
         .setAutocomplete(true),
     ),
+
+  new SlashCommandBuilder()
+    .setName("server-remove")
+    .setDescription(
+      "Stop monitoring a source server to free up one of the 40 server slots.",
+    )
+    .setContexts(InteractionContextType.Guild)
+    .addStringOption((option) =>
+      option
+        .setName("server")
+        .setDescription("Monitored source server ID or name to remove")
+        .setRequired(true)
+        .setAutocomplete(true),
+    )
+    .addBooleanOption((option) =>
+      option
+        .setName("leave_server")
+        .setDescription("Also make the bot leave that server (default: false)")
+        .setRequired(false),
+    ),
 ];
 
-export function hasServerManageAccess(guild, member, userId) {
-  if (guild?.ownerId && userId && guild.ownerId === userId) {
+export function extractApplicationOwnerIds(application) {
+  const ids = new Set();
+  const owner = application?.owner;
+  if (!owner) return ids;
+
+  if (owner.members && typeof owner.members.keys === "function") {
+    for (const memberId of owner.members.keys()) {
+      ids.add(memberId);
+    }
+    return ids;
+  }
+
+  if (owner.id) {
+    ids.add(owner.id);
+  }
+
+  return ids;
+}
+
+export function isBotController({ userId, config, applicationOwnerIds }) {
+  if (!userId) return false;
+  if (config?.botControllerUserId && userId === config.botControllerUserId) {
     return true;
   }
+  if (config?.adminUserId && userId === config.adminUserId) {
+    return true;
+  }
+  if (applicationOwnerIds && applicationOwnerIds.has(userId)) {
+    return true;
+  }
+  return false;
+}
 
-  if (typeof member?.permissions?.has !== "function") {
-    return false;
+async function resolveOwnerIds(client, applicationOwnerIds) {
+  if (applicationOwnerIds && applicationOwnerIds.size > 0) {
+    return applicationOwnerIds;
   }
 
-  return (
-    member.permissions.has(PermissionFlagsBits.Administrator) ||
-    member.permissions.has(PermissionFlagsBits.ManageGuild)
-  );
+  if (client?.application?.owner) {
+    return extractApplicationOwnerIds(client.application);
+  }
+
+  if (typeof client?.application?.fetch === "function") {
+    try {
+      const app = await client.application.fetch();
+      return extractApplicationOwnerIds(app);
+    } catch {
+      return new Set();
+    }
+  }
+
+  return new Set();
 }
 
 async function fetchGuildSafe(client, guildId) {
@@ -141,169 +171,6 @@ async function fetchGuildMemberSafe(guild, userId) {
   }
 }
 
-export function getMissingChannelPermissions(channel, botMember) {
-  if (!channel || typeof channel.permissionsFor !== "function" || !botMember) {
-    return [];
-  }
-
-  const permissions = channel.permissionsFor(botMember);
-  if (!permissions || typeof permissions.has !== "function") {
-    return [];
-  }
-
-  const isThread =
-    typeof channel.isThread === "function" ? channel.isThread() : false;
-  const required = [
-    [PermissionFlagsBits.ViewChannel, "View Channel"],
-    [
-      isThread
-        ? PermissionFlagsBits.SendMessagesInThreads
-        : PermissionFlagsBits.SendMessages,
-      isThread ? "Send Messages in Threads" : "Send Messages",
-    ],
-    [PermissionFlagsBits.EmbedLinks, "Embed Links"],
-  ];
-
-  const missing = [];
-  for (const [bit, label] of required) {
-    if (!permissions.has(bit)) {
-      missing.push(label);
-    }
-  }
-
-  return missing;
-}
-
-function formatAutocompleteChoice(guild) {
-  const suffix = ` (${guild.id})`;
-  const maxNameLength = 100 - suffix.length;
-  const rawName = guild.name ?? "Unknown Server";
-  const truncatedName =
-    rawName.length > maxNameLength
-      ? `${rawName.slice(0, Math.max(0, maxNameLength - 1))}…`
-      : rawName;
-
-  return {
-    name: `${truncatedName}${suffix}`,
-    value: guild.id,
-  };
-}
-
-async function ensureRoutesHydrated(routeStore) {
-  if (!routeStore || routeStore.isHydrated()) return;
-
-  try {
-    await routeStore.refresh();
-  } catch {
-    // Keep any cached routes if Supabase is temporarily unavailable.
-  }
-}
-
-async function findAccessibleGuildsForAutocomplete(client, userId, currentGuildId) {
-  const allGuilds = [...(client?.guilds?.cache?.values?.() ?? [])];
-  const prioritized = allGuilds.sort((a, b) => {
-    const aIsCurrent = a.id === currentGuildId ? 1 : 0;
-    const bIsCurrent = b.id === currentGuildId ? 1 : 0;
-    if (aIsCurrent !== bIsCurrent) return aIsCurrent - bIsCurrent;
-    return (a.name ?? "").localeCompare(b.name ?? "");
-  });
-
-  const checks = prioritized.slice(0, 25).map(async (guild) => {
-    if (guild.ownerId === userId) return guild;
-
-    const cachedMember = guild.members?.cache?.get?.(userId);
-    if (cachedMember) {
-      return hasServerManageAccess(guild, cachedMember, userId) ? guild : null;
-    }
-
-    const fetched = await fetchGuildMemberSafe(guild, userId);
-    return fetched && hasServerManageAccess(guild, fetched, userId)
-      ? guild
-      : null;
-  });
-
-  const timeout = new Promise((resolve) => {
-    setTimeout(() => resolve("timeout"), AUTOCOMPLETE_FETCH_TIMEOUT_MS).unref?.();
-  });
-
-  const settled = await Promise.race([Promise.allSettled(checks), timeout]);
-
-  if (settled === "timeout") {
-    return prioritized.filter((guild) => {
-      if (guild.ownerId === userId) return true;
-      const cachedMember = guild.members?.cache?.get?.(userId);
-      return cachedMember
-        ? hasServerManageAccess(guild, cachedMember, userId)
-        : false;
-    });
-  }
-
-  return settled
-    .filter((entry) => entry.status === "fulfilled" && entry.value)
-    .map((entry) => entry.value);
-}
-
-export async function registerSlashCommands(client) {
-  if (!client?.application?.commands?.set) {
-    throw new Error("Discord application commands API is unavailable.");
-  }
-
-  await client.application.commands.set(
-    COMMAND_DEFINITIONS.map((command) => command.toJSON()),
-  );
-}
-
-export async function handleAutocomplete(interaction, { client, routeStore }) {
-  const focused = String(interaction.options.getFocused() ?? "")
-    .trim()
-    .toLowerCase();
-
-  let candidates = [];
-
-  if (interaction.commandName === "notify-link") {
-    const accessibleGuilds = await findAccessibleGuildsForAutocomplete(
-      client,
-      interaction.user.id,
-      interaction.guildId,
-    );
-    candidates = accessibleGuilds.map(formatAutocompleteChoice);
-  } else if (
-    interaction.commandName === "notify-unlink" ||
-    interaction.commandName === "notify-test"
-  ) {
-    await ensureRoutesHydrated(routeStore);
-    const { incoming, outgoing } = routeStore.getRoutesForGuild(
-      interaction.guildId,
-    );
-    const seen = new Map();
-
-    for (const route of [...incoming, ...outgoing]) {
-      if (!seen.has(route.sourceGuildId)) {
-        seen.set(
-          route.sourceGuildId,
-          formatAutocompleteChoice({
-            id: route.sourceGuildId,
-            name: route.sourceGuildName,
-          }),
-        );
-      }
-    }
-
-    candidates = [...seen.values()];
-  }
-
-  const filtered = candidates
-    .filter(
-      (choice) =>
-        !focused ||
-        choice.name.toLowerCase().includes(focused) ||
-        choice.value.includes(focused),
-    )
-    .slice(0, 25);
-
-  await interaction.respond(filtered);
-}
-
 async function resolveTargetChannel(client, interaction, optionName) {
   const optionChannel = interaction.options.getChannel(optionName);
   if (optionChannel) {
@@ -327,364 +194,230 @@ async function resolveTargetChannel(client, interaction, optionName) {
   return null;
 }
 
-async function resolveSourceGuildFromInput(client, input, userId) {
-  const trimmed = input.trim();
-  if (SNOWFLAKE_PATTERN.test(trimmed)) {
-    return {
-      guild: await fetchGuildSafe(client, trimmed),
-      searchedId: trimmed,
-      ambiguous: false,
-    };
-  }
-
-  const lower = trimmed.toLowerCase();
-  const matches = [];
-
-  for (const guild of client?.guilds?.cache?.values?.() ?? []) {
-    if ((guild.name ?? "").toLowerCase() !== lower) continue;
-
-    const member = await fetchGuildMemberSafe(guild, userId);
-    if (hasServerManageAccess(guild, member, userId)) {
-      matches.push(guild);
-    }
-  }
-
-  if (matches.length === 1) {
-    return { guild: matches[0], searchedId: matches[0].id, ambiguous: false };
-  }
+function formatAutocompleteChoice(server) {
+  const suffix = ` (${server.guildId})`;
+  const maxNameLength = 100 - suffix.length;
+  const rawName = server.guildName ?? "Unknown Server";
+  const truncatedName =
+    rawName.length > maxNameLength
+      ? `${rawName.slice(0, Math.max(0, maxNameLength - 1))}…`
+      : rawName;
 
   return {
-    guild: null,
-    searchedId: trimmed,
-    ambiguous: matches.length > 1,
+    name: `${truncatedName}${suffix}`,
+    value: server.guildId,
   };
 }
 
-async function handleNotifyLink(interaction, { client, routeStore }) {
-  const sourceInput = interaction.options
-    .getString("source_server", true)
-    .trim();
+function formatServerListLines(servers, maxChars = 1_100) {
+  if (servers.length === 0) {
+    return "- None yet. Add the bot to any server and it will appear here automatically.";
+  }
+
+  const lines = [];
+  let totalLength = 0;
+
+  for (let index = 0; index < servers.length; index += 1) {
+    const server = servers[index];
+    const line = `- ${index + 1}. **${server.guildName}** (\`${server.guildId}\`)`;
+    const addition = (lines.length > 0 ? 1 : 0) + line.length;
+
+    if (totalLength + addition > maxChars) {
+      const remaining = servers.length - index;
+      lines.push(`- ...and ${remaining} more monitored server(s)`);
+      break;
+    }
+
+    lines.push(line);
+    totalLength += addition;
+  }
+
+  return lines.join("\n");
+}
+
+export async function registerSlashCommands(client) {
+  if (!client?.application?.commands?.set) {
+    throw new Error("Discord application commands API is unavailable.");
+  }
+
+  await client.application.commands.set(
+    COMMAND_DEFINITIONS.map((command) => command.toJSON()),
+  );
+}
+
+export async function handleAutocomplete(interaction, { routeStore }) {
+  const focused = String(interaction.options.getFocused() ?? "")
+    .trim()
+    .toLowerCase();
+
+  const choices = routeStore
+    .getMonitoredServers()
+    .map(formatAutocompleteChoice)
+    .filter(
+      (choice) =>
+        !focused ||
+        choice.name.toLowerCase().includes(focused) ||
+        choice.value.includes(focused),
+    )
+    .slice(0, 25);
+
+  await interaction.respond(choices);
+}
+
+async function handleSetDestination(interaction, { client, routeStore, config }) {
   const targetChannel = await resolveTargetChannel(
     client,
     interaction,
-    "destination_channel",
+    "channel",
   );
   const adminDmUser = interaction.options.getUser("admin_dm_user");
 
-  const { guild: sourceGuild, searchedId, ambiguous } =
-    await resolveSourceGuildFromInput(client, sourceInput, interaction.user.id);
-
-  if (ambiguous) {
-    await interaction.editReply(
-      `Multiple servers match **${sourceInput}**. Pick the exact server from the autocomplete list or paste its 17-20 digit Server ID.`,
-    );
-    return;
-  }
-
-  if (!sourceGuild) {
-    const isId = SNOWFLAKE_PATTERN.test(searchedId);
-    await interaction.editReply(
-      isId
-        ? `I am not in server \`${searchedId}\`. Add the bot to that server first, then run \`/notify-link\` again.`
-        : `Could not find a server named \`${sourceInput}\` where I am added and you have Manage Server permission. Pick a server from the autocomplete list or paste its 17-20 digit Server ID.`,
-    );
-    return;
-  }
-
-  const sourceMember = await fetchGuildMemberSafe(
-    sourceGuild,
-    interaction.user.id,
-  );
-  if (!hasServerManageAccess(sourceGuild, sourceMember, interaction.user.id)) {
-    await interaction.editReply(
-      `You need **Manage Server** or **Administrator** permission in **${sourceGuild.name}** (\`${sourceGuild.id}\`) to link its member-join notifications.`,
-    );
-    return;
-  }
-
   if (
     !targetChannel ||
-    targetChannel.guildId !== interaction.guildId ||
     !targetChannel.isTextBased?.() ||
     typeof targetChannel.send !== "function"
   ) {
     await interaction.editReply(
-      "Choose a sendable text channel or thread inside this server as the destination.",
+      "Choose a text channel or thread inside this server as the destination.",
     );
     return;
   }
 
-  const botMember =
-    interaction.guild.members?.me ??
-    (await fetchGuildMemberSafe(interaction.guild, client.user.id));
-  const missingPermissions = getMissingChannelPermissions(
-    targetChannel,
-    botMember,
-  );
-
-  if (missingPermissions.length > 0) {
-    await interaction.editReply(
-      `I need these permissions in <#${targetChannel.id}> before saving this route: **${missingPermissions.join(", ")}**.`,
-    );
-    return;
-  }
-
-  const savedRoute = await routeStore.upsertRoute({
-    sourceGuildId: sourceGuild.id,
-    sourceGuildName: sourceGuild.name,
+  const saved = await routeStore.setDestination({
     destinationGuildId: interaction.guild.id,
     destinationGuildName: interaction.guild.name,
     destinationChannelId: targetChannel.id,
     destinationChannelName: targetChannel.name ?? targetChannel.id,
     adminUserId: adminDmUser?.id ?? null,
-    configuredByUserId: interaction.user.id,
+    updatedByUserId: interaction.user.id,
+    includeDestinationServer: config?.monitorDestinationServer ?? false,
   });
 
-  const dmLine = savedRoute.adminUserId
-    ? `\n- **Admin DM:** <@${savedRoute.adminUserId}>`
+  if (typeof client?.guilds?.cache?.values === "function") {
+    await routeStore.syncGuilds(client.guilds.cache.values(), {
+      excludedGuildId: saved.destinationGuildId,
+      includeDestinationServer: config?.monitorDestinationServer ?? false,
+      singleGuildId: config?.guildId ?? null,
+    });
+  }
+
+  const monitoredCount = routeStore.getMonitoredServers().length;
+  const dmLine = saved.adminUserId
+    ? `\n- **Admin DM:** <@${saved.adminUserId}>`
     : "";
-  const sameServerNote =
-    sourceGuild.id === interaction.guild.id
-      ? "\n- *Note: source and destination are in the same server.*"
-      : "";
 
   await interaction.editReply(
     [
-      "Cross-server join notifications linked:",
-      `- **Source server:** ${savedRoute.sourceGuildName} (\`${savedRoute.sourceGuildId}\`)`,
-      `- **Destination channel:** <#${savedRoute.destinationChannelId}> in **${savedRoute.destinationGuildName}** (\`${savedRoute.destinationGuildId}\`)${dmLine}`,
+      "Global destination saved:",
+      `- **Destination channel:** <#${saved.destinationChannelId}> in **${saved.destinationGuildName}** (\`${saved.destinationGuildId}\`)${dmLine}`,
+      `- **Monitored source servers:** ${monitoredCount}/${routeStore.maxSourceServers} (any new server the bot is added to is monitored automatically up to ${routeStore.maxSourceServers}).`,
       "- **Alerts include:** clickable `@mention` + `@username`, user ID, and whether the joined user is an **Admin** or **Not an admin**.",
-      sameServerNote,
-      "\nRun `/notify-test` here anytime to verify delivery.",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  );
-}
-
-async function handleNotifyUnlink(interaction, { routeStore }) {
-  const sourceGuildId = interaction.options
-    .getString("source_server", true)
-    .trim();
-  const requestedChannel = interaction.options.getChannel("destination_channel");
-
-  if (!SNOWFLAKE_PATTERN.test(sourceGuildId)) {
-    await interaction.editReply(
-      "Provide a valid 17-20 digit source server ID.",
-    );
-    return;
-  }
-
-  await ensureRoutesHydrated(routeStore);
-
-  const matchingGuildRoutes = routeStore
-    .getRoutesForSourceGuild(sourceGuildId)
-    .filter(
-      (route) =>
-        route.destinationGuildId === interaction.guildId ||
-        route.sourceGuildId === interaction.guildId,
-    );
-
-  let destinationChannelId = requestedChannel?.id ?? null;
-
-  if (requestedChannel && requestedChannel.guildId !== interaction.guildId) {
-    await interaction.editReply(
-      "Choose a destination channel inside this server.",
-    );
-    return;
-  }
-
-  if (!destinationChannelId) {
-    if (matchingGuildRoutes.length === 0) {
-      await interaction.editReply(
-        `No active join-notification route links source server \`${sourceGuildId}\` with this server.`,
-      );
-      return;
-    }
-
-    if (matchingGuildRoutes.length === 1) {
-      destinationChannelId = matchingGuildRoutes[0].destinationChannelId;
-    } else {
-      const currentChannelMatch = matchingGuildRoutes.find(
-        (route) => route.destinationChannelId === interaction.channelId,
-      );
-      if (!currentChannelMatch) {
-        await interaction.editReply(
-          "Multiple routes exist for that source server in this server. Specify `destination_channel` to choose which one to unlink.",
-        );
-        return;
-      }
-      destinationChannelId = currentChannelMatch.destinationChannelId;
-    }
-  }
-
-  const removed = await routeStore.removeRoute({
-    sourceGuildId,
-    destinationChannelId,
-  });
-
-  if (removed.length === 0) {
-    await interaction.editReply(
-      `No matching route was found for server \`${sourceGuildId}\` and <#${destinationChannelId}>.`,
-    );
-    return;
-  }
-
-  await interaction.editReply(
-    `Unlinked join notifications from **${removed[0].sourceGuildName}** (\`${sourceGuildId}\`) to <#${destinationChannelId}>.`,
-  );
-}
-
-async function handleNotifyStatus(interaction, { client, routeStore, config }) {
-  await ensureRoutesHydrated(routeStore);
-  const { incoming, outgoing } = routeStore.getRoutesForGuild(
-    interaction.guildId,
-  );
-  const botMember =
-    interaction.guild.members?.me ??
-    (await fetchGuildMemberSafe(interaction.guild, client.user.id));
-
-  const incomingLines = [];
-  for (const route of incoming) {
-    const channel =
-      interaction.guild.channels?.cache?.get?.(route.destinationChannelId) ??
-      (await client.channels
-        ?.fetch?.(route.destinationChannelId)
-        .catch(() => null));
-    const missing = channel
-      ? getMissingChannelPermissions(channel, botMember)
-      : ["Channel not found / inaccessible"];
-    const health =
-      missing.length === 0
-        ? "Ready"
-        : `Missing permissions: ${missing.join(", ")}`;
-    const dmPart = route.adminUserId ? ` + DM <@${route.adminUserId}>` : "";
-    incomingLines.push(
-      `- **${route.sourceGuildName}** (\`${route.sourceGuildId}\`) -> <#${route.destinationChannelId}>${dmPart} [${health}]`,
-    );
-  }
-
-  const outgoingLines = outgoing.map((route) => {
-    const dmPart = route.adminUserId ? ` + DM <@${route.adminUserId}>` : "";
-    return `- This server -> **${route.destinationGuildName}** / #${route.destinationChannelName} (\`${route.destinationChannelId}\`)${dmPart}`;
-  });
-
-  const envScope = config?.guildId
-    ? `Only server \`${config.guildId}\``
-    : "Any server (unless filtered by DISCORD_GUILD_ID)";
-  const envDestinations = [
-    config?.adminLogChannelId ? `<#${config.adminLogChannelId}>` : null,
-    config?.adminUserId ? `DM <@${config.adminUserId}>` : null,
-  ].filter(Boolean);
-
-  const envLine =
-    envDestinations.length > 0
-      ? `${envScope} -> ${envDestinations.join(" + ")}`
-      : "None set (using dynamic `/notify-link` routes only)";
-
-  await interaction.editReply(
-    [
-      `**Notification routes for ${interaction.guild.name}**`,
-      "",
-      "**Incoming (other servers -> this server):**",
-      incomingLines.length > 0 ? incomingLines.join("\n") : "- None",
-      "",
-      "**Outgoing (this server -> other servers):**",
-      outgoingLines.length > 0 ? outgoingLines.join("\n") : "- None",
-      "",
-      `**Environment default fallback:** ${envLine}`,
+      "\nRun `/notify-test` here anytime to confirm messages deliver cleanly.",
     ].join("\n"),
   );
 }
 
-async function handleNotifyTest(interaction, { client, routeStore, config }) {
-  await ensureRoutesHydrated(routeStore);
-  const requestedSourceId = interaction.options
-    .getString("source_server")
-    ?.trim();
+async function handleClearDestination(
+  interaction,
+  { client, routeStore, config, resolvedEnvDestinationGuildId },
+) {
+  await routeStore.clearDestination();
 
-  if (requestedSourceId && !SNOWFLAKE_PATTERN.test(requestedSourceId)) {
-    await interaction.editReply(
-      "Provide a valid 17-20 digit source server ID.",
-    );
-    return;
-  }
+  const effective = routeStore.getEffectiveDestination({
+    config,
+    resolvedEnvDestinationGuildId,
+  });
 
-  const { incoming, outgoing } = routeStore.getRoutesForGuild(
-    interaction.guildId,
-  );
-
-  let sourceGuildId = requestedSourceId ?? null;
-  let matchingRoutes = [];
-
-  if (sourceGuildId) {
-    matchingRoutes = [...incoming, ...outgoing].filter(
-      (route) => route.sourceGuildId === sourceGuildId,
-    );
-  } else {
-    const channelRoutes = incoming.filter(
-      (route) => route.destinationChannelId === interaction.channelId,
-    );
-    matchingRoutes =
-      channelRoutes.length > 0
-        ? channelRoutes
-        : incoming.length > 0
-          ? incoming
-          : outgoing;
-    sourceGuildId = matchingRoutes[0]?.sourceGuildId ?? interaction.guildId;
-  }
-
-  let destinations;
-  if (matchingRoutes.length > 0) {
-    const channelsById = new Map();
-    const dmUsersById = new Map();
-
-    for (const route of matchingRoutes) {
-      if (route.sourceGuildId !== sourceGuildId) continue;
-
-      channelsById.set(route.destinationChannelId, {
-        channelId: route.destinationChannelId,
-        destinationGuildId: route.destinationGuildId,
-        routeId: route.routeId,
-        source: "route",
-      });
-      if (route.adminUserId) {
-        dmUsersById.set(route.adminUserId, {
-          userId: route.adminUserId,
-          routeId: route.routeId,
-          source: "route",
-        });
-      }
-    }
-
-    destinations = {
-      channels: [...channelsById.values()],
-      dmUsers: [...dmUsersById.values()],
-    };
-  } else {
-    destinations = routeStore.resolveDestinations({
-      memberGuildId: sourceGuildId,
-      config,
+  if (typeof client?.guilds?.cache?.values === "function") {
+    await routeStore.syncGuilds(client.guilds.cache.values(), {
+      excludedGuildId: effective.destinationGuildId,
+      includeDestinationServer: config?.monitorDestinationServer ?? false,
+      singleGuildId: config?.guildId ?? null,
     });
   }
 
-  if (
-    destinations.channels.length === 0 &&
-    destinations.dmUsers.length === 0
-  ) {
+  const fallbackInfo = effective.channelId
+    ? `Reverted to \`.env\` destination <#${effective.channelId}>.`
+    : "Cleared destination. No `.env` `ADMIN_LOG_CHANNEL_ID` is set, so run `/set-destination` when ready.";
+
+  await interaction.editReply(fallbackInfo);
+}
+
+async function handleNotifyStatus(
+  interaction,
+  { routeStore, config, resolvedEnvDestinationGuildId },
+) {
+  const effective = routeStore.getEffectiveDestination({
+    config,
+    resolvedEnvDestinationGuildId,
+  });
+  const monitored = routeStore.getMonitoredServers();
+  const skipped = routeStore.getSkippedGuilds();
+
+  const destinationSummary = effective.channelId
+    ? `<#${effective.channelId}>${effective.destinationGuildName ? ` in **${effective.destinationGuildName}**` : ""} (source: \`${effective.source}\`)`
+    : "Not set yet — run `/set-destination` inside your private admin channel.";
+  const dmSummary = effective.adminUserId
+    ? `<@${effective.adminUserId}>`
+    : "None";
+
+  const lines = [
+    "**Bot Notification Status**",
+    `- **Destination channel:** ${destinationSummary}`,
+    `- **Admin DM:** ${dmSummary}`,
+    `- **Monitored source servers:** ${monitored.length}/${routeStore.maxSourceServers}`,
+    `- **Single-server .env filter:** ${config?.guildId ? `\`${config.guildId}\` only` : "Off (monitoring all added servers up to limit)"}`,
+    `- **Self-monitor destination server:** ${config?.monitorDestinationServer ? "On" : "Off"}`,
+    "",
+    "**Active monitored servers:**",
+    formatServerListLines(monitored),
+  ];
+
+  if (skipped.length > 0) {
+    lines.push(
+      "",
+      `**Over limit (not monitored because ${routeStore.maxSourceServers}-server cap is full):**`,
+      skipped
+        .slice(0, 10)
+        .map((server) => `- **${server.guildName}** (\`${server.guildId}\`)`)
+        .join("\n"),
+    );
+  }
+
+  await interaction.editReply(lines.join("\n"));
+}
+
+async function handleNotifyTest(
+  interaction,
+  { client, routeStore, config, resolvedEnvDestinationGuildId },
+) {
+  const effective = routeStore.getEffectiveDestination({
+    config,
+    resolvedEnvDestinationGuildId,
+  });
+
+  if (!effective.channelId && !effective.adminUserId) {
     await interaction.editReply(
-      "No notification route is configured for this server yet. Run `/notify-link` first.",
+      "No destination is set yet. Run `/set-destination` inside your private admin channel (or set `ADMIN_LOG_CHANNEL_ID` in `.env`) first.",
     );
     return;
   }
 
-  const sourceGuild = await fetchGuildSafe(client, sourceGuildId);
-  if (!sourceGuild) {
+  const requestedSourceId = interaction.options
+    .getString("source_server")
+    ?.trim();
+  if (requestedSourceId && !SNOWFLAKE_PATTERN.test(requestedSourceId)) {
     await interaction.editReply(
-      `Source server \`${sourceGuildId}\` is not reachable by the bot right now.`,
+      "Provide a valid 17-20 digit server ID for `source_server`.",
     );
     return;
   }
+
+  const monitored = routeStore.getMonitoredServers();
+  const targetGuildId =
+    requestedSourceId ?? monitored[0]?.guildId ?? interaction.guild.id;
+  const sourceGuild =
+    (await fetchGuildSafe(client, targetGuildId)) ?? interaction.guild;
 
   const fetchedMember = await fetchGuildMemberSafe(
     sourceGuild,
@@ -702,6 +435,28 @@ async function handleNotifyTest(interaction, { client, routeStore, config }) {
       sourceGuild.id === interaction.guildId ? interaction.member?.roles : null,
   };
 
+  const destinations = {
+    channels: effective.channelId
+      ? [
+          {
+            channelId: effective.channelId,
+            destinationGuildId: effective.destinationGuildId,
+            routeId: null,
+            source: effective.source,
+          },
+        ]
+      : [],
+    dmUsers: effective.adminUserId
+      ? [
+          {
+            userId: effective.adminUserId,
+            routeId: null,
+            source: effective.source,
+          },
+        ]
+      : [],
+  };
+
   const delivery = await notifyAdmin({
     client,
     member: sampleMember,
@@ -712,7 +467,7 @@ async function handleNotifyTest(interaction, { client, routeStore, config }) {
     isTest: true,
   });
 
-  const channelSummary = delivery.routeResults
+  const summary = delivery.routeResults
     .map((result) => {
       const target =
         result.destination_type === "channel"
@@ -725,13 +480,69 @@ async function handleNotifyTest(interaction, { client, routeStore, config }) {
     .join("\n");
 
   await interaction.editReply(
-    `Test notification run for **${sourceGuild.name}** (\`${sourceGuild.id}\`):\n${channelSummary}`,
+    `Test notification run (simulating join in **${sourceGuild.name}** \`${sourceGuild.id}\`):\n${summary}`,
+  );
+}
+
+async function handleServerRemove(interaction, { client, routeStore }) {
+  const input = interaction.options.getString("server", true).trim();
+  const leaveServer = interaction.options.getBoolean("leave_server") ?? false;
+
+  const monitored = routeStore.getMonitoredServers();
+  let target = monitored.find((server) => server.guildId === input);
+
+  if (!target) {
+    const lower = input.toLowerCase();
+    const byName = monitored.filter(
+      (server) => server.guildName.toLowerCase() === lower,
+    );
+    if (byName.length === 1) {
+      target = byName[0];
+    } else if (byName.length > 1) {
+      await interaction.editReply(
+        `Multiple monitored servers match **${input}**. Pick one from autocomplete or pass its Server ID.`,
+      );
+      return;
+    }
+  }
+
+  if (!target) {
+    await interaction.editReply(
+      `Server \`${input}\` is not in the active monitored list.`,
+    );
+    return;
+  }
+
+  const result = await routeStore.unregisterGuild(target.guildId);
+  let leftMessage = "";
+
+  if (leaveServer) {
+    const guild = await fetchGuildSafe(client, target.guildId);
+    if (guild && typeof guild.leave === "function") {
+      try {
+        await guild.leave();
+        leftMessage = " The bot also left that server.";
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        leftMessage = ` Could not leave server automatically: ${msg}.`;
+      }
+    }
+  }
+
+  await interaction.editReply(
+    `Stopped monitoring **${target.guildName}** (\`${target.guildId}\`). Active monitored servers: ${result.count}/${routeStore.maxSourceServers}.${leftMessage}`,
   );
 }
 
 export async function handleCommandInteraction(
   interaction,
-  { client, routeStore, config },
+  {
+    client,
+    routeStore,
+    config,
+    applicationOwnerIds,
+    resolvedEnvDestinationGuildId = null,
+  },
 ) {
   if (!interaction.inGuild()) {
     await interaction.reply({
@@ -741,16 +552,17 @@ export async function handleCommandInteraction(
     return;
   }
 
+  const ownerIds = await resolveOwnerIds(client, applicationOwnerIds);
   if (
-    !hasServerManageAccess(
-      interaction.guild,
-      interaction.member,
-      interaction.user.id,
-    )
+    !isBotController({
+      userId: interaction.user.id,
+      config,
+      applicationOwnerIds: ownerIds,
+    })
   ) {
     await interaction.reply({
       content:
-        "You need **Manage Server** or **Administrator** permission in this server to configure join notifications.",
+        "Only the bot controller (the bot application owner or `BOT_CONTROLLER_USER_ID` / `ADMIN_USER_ID`) can run this command.",
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -760,28 +572,41 @@ export async function handleCommandInteraction(
 
   try {
     switch (interaction.commandName) {
-      case "notify-link":
-        await handleNotifyLink(interaction, { client, routeStore });
+      case "set-destination":
+        await handleSetDestination(interaction, { client, routeStore, config });
         break;
-      case "notify-unlink":
-        await handleNotifyUnlink(interaction, { routeStore });
+      case "clear-destination":
+        await handleClearDestination(interaction, {
+          client,
+          routeStore,
+          config,
+          resolvedEnvDestinationGuildId,
+        });
         break;
       case "notify-status":
-        await handleNotifyStatus(interaction, { client, routeStore, config });
+        await handleNotifyStatus(interaction, {
+          routeStore,
+          config,
+          resolvedEnvDestinationGuildId,
+        });
         break;
       case "notify-test":
-        await handleNotifyTest(interaction, { client, routeStore, config });
+        await handleNotifyTest(interaction, {
+          client,
+          routeStore,
+          config,
+          resolvedEnvDestinationGuildId,
+        });
+        break;
+      case "server-remove":
+        await handleServerRemove(interaction, { client, routeStore });
         break;
       default:
         await interaction.editReply("Unknown command.");
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(
-      `Command /${interaction.commandName} failed: ${message}`,
-    );
-    await interaction.editReply(
-      `Command failed: ${message}`,
-    );
+    console.error(`Command /${interaction.commandName} failed: ${message}`);
+    await interaction.editReply(`Command failed: ${message}`);
   }
 }

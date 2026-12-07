@@ -1,40 +1,31 @@
 import { createClient } from "@supabase/supabase-js";
 
+const GLOBAL_DESTINATION_KEY = "global_destination";
+
 function databaseError(action, error) {
   const code = error.code ? ` [${error.code}]` : "";
   return new Error(`Supabase ${action} failed${code}: ${error.message}`);
 }
 
-function toCamelRoute(row) {
+function toCamelDestination(row) {
+  if (!row) return null;
+
   return {
-    routeId: row.route_id,
-    sourceGuildId: row.source_guild_id,
-    sourceGuildName: row.source_guild_name,
-    destinationGuildId: row.destination_guild_id,
-    destinationGuildName: row.destination_guild_name,
-    destinationChannelId: row.destination_channel_id,
-    destinationChannelName: row.destination_channel_name,
+    destinationGuildId: row.destination_guild_id ?? null,
+    destinationGuildName: row.destination_guild_name ?? null,
+    destinationChannelId: row.destination_channel_id ?? null,
+    destinationChannelName: row.destination_channel_name ?? null,
     adminUserId: row.admin_user_id ?? null,
-    configuredByUserId: row.configured_by_user_id,
-    enabled: Boolean(row.enabled),
-    createdAt: row.created_at ?? null,
+    updatedByUserId: row.updated_by_user_id ?? null,
     updatedAt: row.updated_at ?? null,
   };
 }
 
-function toDatabaseRoute(route) {
+function toCamelMonitoredServer(row) {
   return {
-    route_id: route.routeId,
-    source_guild_id: route.sourceGuildId,
-    source_guild_name: route.sourceGuildName,
-    destination_guild_id: route.destinationGuildId,
-    destination_guild_name: route.destinationGuildName,
-    destination_channel_id: route.destinationChannelId,
-    destination_channel_name: route.destinationChannelName,
-    admin_user_id: route.adminUserId ?? null,
-    configured_by_user_id: route.configuredByUserId,
-    enabled: route.enabled ?? true,
-    updated_at: route.updatedAt ?? new Date().toISOString(),
+    guildId: row.guild_id,
+    guildName: row.guild_name,
+    addedAt: row.added_at ?? null,
   };
 }
 
@@ -62,13 +53,22 @@ export function createSupabaseLogger(config) {
         throw databaseError("connection check", eventsResult.error);
       }
 
-      const routesResult = await client
-        .from("discord_notification_routes")
-        .select("route_id")
+      const settingsResult = await client
+        .from("discord_bot_settings")
+        .select("setting_key")
         .limit(1);
 
-      if (routesResult.error) {
-        throw databaseError("routes table check", routesResult.error);
+      if (settingsResult.error) {
+        throw databaseError("settings table check", settingsResult.error);
+      }
+
+      const serversResult = await client
+        .from("discord_monitored_servers")
+        .select("guild_id")
+        .limit(1);
+
+      if (serversResult.error) {
+        throw databaseError("monitored servers table check", serversResult.error);
       }
     },
 
@@ -80,45 +80,85 @@ export function createSupabaseLogger(config) {
       if (error) throw databaseError("insert", error);
     },
 
-    async listRoutes() {
+    async getGlobalDestination() {
       const { data, error } = await client
-        .from("discord_notification_routes")
+        .from("discord_bot_settings")
         .select("*")
-        .eq("enabled", true)
-        .order("created_at", { ascending: true });
+        .eq("setting_key", GLOBAL_DESTINATION_KEY)
+        .maybeSingle();
 
-      if (error) throw databaseError("list routes", error);
-      return (data ?? []).map(toCamelRoute);
+      if (error) throw databaseError("get global destination", error);
+      return toCamelDestination(data);
     },
 
-    async upsertRoute(route) {
-      const payload = toDatabaseRoute(route);
+    async saveGlobalDestination(destination) {
+      const payload = {
+        setting_key: GLOBAL_DESTINATION_KEY,
+        destination_guild_id: destination.destinationGuildId ?? null,
+        destination_guild_name: destination.destinationGuildName ?? null,
+        destination_channel_id: destination.destinationChannelId ?? null,
+        destination_channel_name: destination.destinationChannelName ?? null,
+        admin_user_id: destination.adminUserId ?? null,
+        updated_by_user_id: destination.updatedByUserId ?? null,
+        updated_at: destination.updatedAt ?? new Date().toISOString(),
+      };
+
       const { data, error } = await client
-        .from("discord_notification_routes")
-        .upsert(payload, {
-          onConflict: "source_guild_id,destination_channel_id",
-        })
+        .from("discord_bot_settings")
+        .upsert(payload, { onConflict: "setting_key" })
         .select("*")
         .single();
 
-      if (error) throw databaseError("upsert route", error);
-      return data ? toCamelRoute(data) : toCamelRoute(payload);
+      if (error) throw databaseError("save global destination", error);
+      return toCamelDestination(data ?? payload);
     },
 
-    async deleteRoute({ sourceGuildId, destinationChannelId }) {
-      let query = client
-        .from("discord_notification_routes")
+    async clearGlobalDestination() {
+      const { error } = await client
+        .from("discord_bot_settings")
         .delete()
-        .eq("source_guild_id", sourceGuildId);
+        .eq("setting_key", GLOBAL_DESTINATION_KEY);
 
-      if (destinationChannelId) {
-        query = query.eq("destination_channel_id", destinationChannelId);
-      }
+      if (error) throw databaseError("clear global destination", error);
+    },
 
-      const { data, error } = await query.select("*");
+    async listMonitoredServers() {
+      const { data, error } = await client
+        .from("discord_monitored_servers")
+        .select("*")
+        .order("added_at", { ascending: true });
 
-      if (error) throw databaseError("delete route", error);
-      return (data ?? []).map(toCamelRoute);
+      if (error) throw databaseError("list monitored servers", error);
+      return (data ?? []).map(toCamelMonitoredServer);
+    },
+
+    async upsertMonitoredServers(servers) {
+      if (!servers || servers.length === 0) return [];
+
+      const payload = servers.map((server) => ({
+        guild_id: server.guildId,
+        guild_name: server.guildName,
+        added_at: server.addedAt ?? new Date().toISOString(),
+      }));
+
+      const { data, error } = await client
+        .from("discord_monitored_servers")
+        .upsert(payload, { onConflict: "guild_id" })
+        .select("*");
+
+      if (error) throw databaseError("upsert monitored servers", error);
+      return (data ?? payload).map(toCamelMonitoredServer);
+    },
+
+    async deleteMonitoredServers(guildIds) {
+      if (!guildIds || guildIds.length === 0) return;
+
+      const { error } = await client
+        .from("discord_monitored_servers")
+        .delete()
+        .in("guild_id", guildIds);
+
+      if (error) throw databaseError("delete monitored servers", error);
     },
   });
 }

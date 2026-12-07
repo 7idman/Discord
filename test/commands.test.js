@@ -1,139 +1,87 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MessageFlags, PermissionFlagsBits } from "discord.js";
+import { MessageFlags } from "discord.js";
 import {
   handleAutocomplete,
   handleCommandInteraction,
 } from "../src/commands.js";
 import { createRouteStore } from "../src/routeStore.js";
 
-function createGuildMember({ id, isAdmin = false, canManage = false } = {}) {
-  return {
-    id,
-    displayName: "Admin User",
-    user: {
-      id,
-      username: "admin_user",
-      discriminator: "0",
-      bot: false,
-      createdAt: new Date("2026-08-01T00:00:00Z"),
-      displayAvatarURL: () => "https://cdn.discordapp.com/avatar.png",
-    },
-    permissions: {
-      has: (flag) =>
-        (isAdmin && flag === PermissionFlagsBits.Administrator) ||
-        (canManage && flag === PermissionFlagsBits.ManageGuild),
-    },
-    roles: { cache: new Map() },
-  };
-}
-
 function createFakeStore() {
-  const rows = [];
+  let savedDestination = null;
+  const serverRows = new Map();
+
   return createRouteStore({
     database: {
-      listRoutes: async () => [...rows],
-      upsertRoute: async (route) => {
-        const index = rows.findIndex(
-          (entry) =>
-            entry.sourceGuildId === route.sourceGuildId &&
-            entry.destinationChannelId === route.destinationChannelId,
-        );
-        if (index >= 0) {
-          rows[index] = route;
-        } else {
-          rows.push(route);
-        }
-        return route;
+      getGlobalDestination: async () => savedDestination,
+      saveGlobalDestination: async (dest) => {
+        savedDestination = dest;
+        return dest;
       },
-      deleteRoute: async ({ sourceGuildId, destinationChannelId }) => {
-        const removed = rows.filter(
-          (entry) =>
-            entry.sourceGuildId === sourceGuildId &&
-            (!destinationChannelId ||
-              entry.destinationChannelId === destinationChannelId),
-        );
-        for (let i = rows.length - 1; i >= 0; i -= 1) {
-          if (
-            rows[i].sourceGuildId === sourceGuildId &&
-            (!destinationChannelId ||
-              rows[i].destinationChannelId === destinationChannelId)
-          ) {
-            rows.splice(i, 1);
-          }
-        }
-        return removed;
+      clearGlobalDestination: async () => {
+        savedDestination = null;
+      },
+      listMonitoredServers: async () => [...serverRows.values()],
+      upsertMonitoredServers: async (servers) => {
+        for (const s of servers) serverRows.set(s.guildId, s);
+        return servers;
+      },
+      deleteMonitoredServers: async (guildIds) => {
+        for (const id of guildIds) serverRows.delete(id);
       },
     },
   });
 }
 
-function createGuildFixtures({ botMissingPermissions = false } = {}) {
+function createFixtures() {
   const sentMessages = [];
-  const adminUserId = "444444444444444444";
-  const botId = "999999999999999999";
+  const controllerId = "444444444444444444";
 
-  const sourceMember = createGuildMember({
-    id: adminUserId,
-    canManage: true,
-  });
   const sourceGuild = {
     id: "111111111111111111",
     name: "Source Community",
     ownerId: "888888888888888888",
-    memberCount: 15,
+    memberCount: 25,
     members: {
-      cache: new Map([[adminUserId, sourceMember]]),
-      fetch: async (id) =>
-        id === adminUserId ? sourceMember : null,
+      cache: new Map(),
+      fetch: async () => null,
     },
   };
-  sourceMember.guild = sourceGuild;
 
   const destChannel = {
     id: "333333333333333333",
     name: "admins-private",
     guildId: "222222222222222222",
     isTextBased: () => true,
-    isThread: () => false,
     send: async (payload) => {
       sentMessages.push(payload);
     },
-    permissionsFor: () => ({
-      has: (bit) => {
-        if (botMissingPermissions && bit === PermissionFlagsBits.EmbedLinks) {
-          return false;
-        }
-        return true;
-      },
-    }),
+    // Intentionally grants zero permissions via permissionsFor to verify setup
+    // does NOT block saving destination channels on permission pre-checks.
+    permissionsFor: () => ({ has: () => false }),
   };
 
-  const botMember = { id: botId };
-  const destMember = createGuildMember({ id: botId, isAdmin: true });
   const destGuild = {
     id: "222222222222222222",
     name: "Admins Server",
-    ownerId: adminUserId,
-    channels: {
-      cache: new Map([[destChannel.id, destChannel]]),
-    },
-    members: {
-      me: botMember,
-      cache: new Map([[botId, botMember]]),
-      fetch: async () => destMember,
-    },
+    ownerId: "999999999999999999",
   };
 
   const client = {
-    user: { id: botId },
+    application: {
+      owner: { id: controllerId },
+    },
     guilds: {
       cache: new Map([
         [sourceGuild.id, sourceGuild],
         [destGuild.id, destGuild],
       ]),
       fetch: async (id) =>
-        id === sourceGuild.id ? sourceGuild : id === destGuild.id ? destGuild : null,
+        id === sourceGuild.id
+          ? sourceGuild
+          : id === destGuild.id
+            ? destGuild
+            : null,
     },
     channels: {
       fetch: async (id) => (id === destChannel.id ? destChannel : null),
@@ -144,7 +92,7 @@ function createGuildFixtures({ botMissingPermissions = false } = {}) {
   };
 
   return {
-    adminUserId,
+    controllerId,
     sourceGuild,
     destGuild,
     destChannel,
@@ -153,7 +101,7 @@ function createGuildFixtures({ botMissingPermissions = false } = {}) {
   };
 }
 
-function createCommandInteraction({
+function createInteraction({
   commandName,
   guild,
   channel,
@@ -162,6 +110,7 @@ function createCommandInteraction({
   strings = {},
   channels = {},
   users = {},
+  booleans = {},
 }) {
   const replies = [];
   return {
@@ -173,12 +122,12 @@ function createCommandInteraction({
     channelId: channel?.id ?? null,
     user,
     member,
-    deferred: false,
     replies,
     options: {
       getString: (name) => strings[name] ?? null,
       getChannel: (name) => channels[name] ?? null,
       getUser: (name) => users[name] ?? null,
+      getBoolean: (name) => booleans[name] ?? null,
     },
     deferReply: async (opts) => {
       replies.push({ type: "defer", opts });
@@ -192,69 +141,72 @@ function createCommandInteraction({
   };
 }
 
-test("/notify-link links two servers, /notify-test sends @mention alert, /notify-status & /notify-unlink work", async () => {
+test("bot controller without server admin permissions can set destination, test, view status, and remove servers", async () => {
   const {
-    adminUserId,
+    controllerId,
     sourceGuild,
     destGuild,
     destChannel,
     client,
     sentMessages,
-  } = createGuildFixtures();
+  } = createFixtures();
   const routeStore = createFakeStore();
-  const invoker = {
-    id: adminUserId,
-    username: "owner_admin",
+
+  const controllerUser = {
+    id: controllerId,
+    username: "bot_controller",
     discriminator: "0",
     bot: false,
     createdAt: new Date("2026-08-01T00:00:00Z"),
     displayAvatarURL: () => "https://cdn.discordapp.com/avatar.png",
   };
-  const invokerMember = createGuildMember({ id: adminUserId, isAdmin: true });
+  // Deliberately has NO ManageGuild / Administrator permissions in either server.
+  const nonAdminMember = {
+    permissions: { has: () => false },
+    roles: { cache: new Map() },
+  };
 
-  const linkInteraction = createCommandInteraction({
-    commandName: "notify-link",
+  const setDest = createInteraction({
+    commandName: "set-destination",
     guild: destGuild,
     channel: destChannel,
-    user: invoker,
-    member: invokerMember,
-    strings: { source_server: sourceGuild.id },
+    user: controllerUser,
+    member: nonAdminMember,
   });
 
-  await handleCommandInteraction(linkInteraction, {
+  await handleCommandInteraction(setDest, {
     client,
     routeStore,
     config: {},
   });
 
-  assert.equal(linkInteraction.replies[0].opts.flags, MessageFlags.Ephemeral);
-  assert.match(
-    linkInteraction.replies[1].content,
-    /Cross-server join notifications linked/,
-  );
-  assert.equal(routeStore.getAllRoutes().length, 1);
+  assert.equal(setDest.replies[0].opts.flags, MessageFlags.Ephemeral);
+  assert.match(setDest.replies[1].content, /Global destination saved/);
+  assert.match(setDest.replies[1].content, /1\/40/);
+  assert.equal(routeStore.isGuildMonitored(sourceGuild.id), true);
+  assert.equal(routeStore.isGuildMonitored(destGuild.id), false);
 
-  const statusInteraction = createCommandInteraction({
+  const statusInteraction = createInteraction({
     commandName: "notify-status",
     guild: destGuild,
     channel: destChannel,
-    user: invoker,
-    member: invokerMember,
+    user: controllerUser,
+    member: nonAdminMember,
   });
   await handleCommandInteraction(statusInteraction, {
     client,
     routeStore,
     config: {},
   });
+  assert.match(statusInteraction.replies[1].content, /1\/40/);
   assert.match(statusInteraction.replies[1].content, /Source Community/);
-  assert.match(statusInteraction.replies[1].content, /\[Ready\]/);
 
-  const testInteraction = createCommandInteraction({
+  const testInteraction = createInteraction({
     commandName: "notify-test",
     guild: destGuild,
     channel: destChannel,
-    user: invoker,
-    member: invokerMember,
+    user: controllerUser,
+    member: nonAdminMember,
   });
   await handleCommandInteraction(testInteraction, {
     client,
@@ -262,125 +214,68 @@ test("/notify-link links two servers, /notify-test sends @mention alert, /notify
     config: {},
   });
   assert.equal(sentMessages.length, 1);
-  assert.match(sentMessages[0].content, new RegExp(`<@${adminUserId}>`));
+  assert.match(sentMessages[0].content, new RegExp(`<@${controllerId}>`));
   assert.match(testInteraction.replies[1].content, /Sent to <#333333333333333333>/);
 
-  const unlinkInteraction = createCommandInteraction({
-    commandName: "notify-unlink",
+  const removeInteraction = createInteraction({
+    commandName: "server-remove",
     guild: destGuild,
     channel: destChannel,
-    user: invoker,
-    member: invokerMember,
-    strings: { source_server: sourceGuild.id },
+    user: controllerUser,
+    member: nonAdminMember,
+    strings: { server: sourceGuild.id },
   });
-  await handleCommandInteraction(unlinkInteraction, {
+  await handleCommandInteraction(removeInteraction, {
     client,
     routeStore,
     config: {},
   });
-  assert.match(unlinkInteraction.replies[1].content, /Unlinked join notifications/);
-  assert.equal(routeStore.getAllRoutes().length, 0);
+  assert.match(removeInteraction.replies[1].content, /0\/40/);
+  assert.equal(routeStore.isGuildMonitored(sourceGuild.id), false);
 });
 
-test("/notify-link rejects missing bot permissions and non-admin callers", async () => {
-  const { adminUserId, sourceGuild, destGuild, destChannel, client } =
-    createGuildFixtures({ botMissingPermissions: true });
+test("rejects non-controller users from changing the bot destination", async () => {
+  const { destGuild, destChannel, client } = createFixtures();
   const routeStore = createFakeStore();
-  const invoker = { id: adminUserId, username: "owner_admin" };
-  const invokerMember = createGuildMember({ id: adminUserId, isAdmin: true });
 
-  const missingPermInteraction = createCommandInteraction({
-    commandName: "notify-link",
+  const strangerInteraction = createInteraction({
+    commandName: "set-destination",
     guild: destGuild,
     channel: destChannel,
-    user: invoker,
-    member: invokerMember,
-    strings: { source_server: sourceGuild.id },
+    user: { id: "777777777777777777", username: "stranger" },
+    member: { permissions: { has: () => true } },
   });
-  await handleCommandInteraction(missingPermInteraction, {
+
+  await handleCommandInteraction(strangerInteraction, {
     client,
     routeStore,
     config: {},
   });
-  assert.match(
-    missingPermInteraction.replies[1].content,
-    /Embed Links/,
-  );
-  assert.equal(routeStore.getAllRoutes().length, 0);
 
-  const regularMember = createGuildMember({
-    id: "777777777777777777",
-    isAdmin: false,
-    canManage: false,
-  });
-  const unauthorizedInteraction = createCommandInteraction({
-    commandName: "notify-link",
-    guild: destGuild,
-    channel: destChannel,
-    user: { id: "777777777777777777", username: "regular" },
-    member: regularMember,
-    strings: { source_server: sourceGuild.id },
-  });
-  await handleCommandInteraction(unauthorizedInteraction, {
-    client,
-    routeStore,
-    config: {},
-  });
-  assert.equal(unauthorizedInteraction.replies[0].type, "reply");
+  assert.equal(strangerInteraction.replies[0].type, "reply");
   assert.match(
-    unauthorizedInteraction.replies[0].payload.content,
-    /Manage Server/,
+    strangerInteraction.replies[0].payload.content,
+    /Only the bot controller/,
   );
 });
 
-test("autocomplete prioritizes other servers for /notify-link", async () => {
-  const { adminUserId, sourceGuild, destGuild, client } = createGuildFixtures();
+test("autocomplete lists monitored source servers", async () => {
+  const { sourceGuild } = createFixtures();
   const routeStore = createFakeStore();
+  await routeStore.registerGuild(sourceGuild);
+
   let choices = [];
-
   await handleAutocomplete(
     {
-      commandName: "notify-link",
-      guildId: destGuild.id,
-      user: { id: adminUserId },
-      options: { getFocused: () => "" },
+      commandName: "server-remove",
+      options: { getFocused: () => "source" },
       respond: async (result) => {
         choices = result;
       },
     },
-    { client, routeStore },
+    { routeStore },
   );
 
-  assert.equal(choices.length, 2);
+  assert.equal(choices.length, 1);
   assert.equal(choices[0].value, sourceGuild.id);
-  assert.equal(choices[1].value, destGuild.id);
-});
-
-test("/notify-link also resolves an exact source server name when not selected from autocomplete", async () => {
-  const { adminUserId, destGuild, destChannel, client } = createGuildFixtures();
-  const routeStore = createFakeStore();
-  const invoker = { id: adminUserId, username: "owner_admin" };
-  const invokerMember = createGuildMember({ id: adminUserId, isAdmin: true });
-
-  const linkByName = createCommandInteraction({
-    commandName: "notify-link",
-    guild: destGuild,
-    channel: destChannel,
-    user: invoker,
-    member: invokerMember,
-    strings: { source_server: "source community" },
-  });
-
-  await handleCommandInteraction(linkByName, {
-    client,
-    routeStore,
-    config: {},
-  });
-
-  assert.match(
-    linkByName.replies[1].content,
-    /Cross-server join notifications linked/,
-  );
-  assert.equal(routeStore.getAllRoutes().length, 1);
-  assert.equal(routeStore.getAllRoutes()[0].sourceGuildId, "111111111111111111");
 });

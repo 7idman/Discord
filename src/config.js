@@ -1,5 +1,7 @@
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 
+export const MAX_SOURCE_SERVERS_LIMIT = 40;
+
 function required(env, key, errors) {
   const value = env[key]?.trim();
 
@@ -46,6 +48,24 @@ function parsePort(value, errors) {
   return port;
 }
 
+function parseMaxSourceServers(value, errors) {
+  const raw = value?.trim() || String(MAX_SOURCE_SERVERS_LIMIT);
+  const parsed = Number(raw);
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < 1 ||
+    parsed > MAX_SOURCE_SERVERS_LIMIT
+  ) {
+    errors.push(
+      `MAX_SOURCE_SERVERS must be a whole number between 1 and ${MAX_SOURCE_SERVERS_LIMIT}.`,
+    );
+    return MAX_SOURCE_SERVERS_LIMIT;
+  }
+
+  return parsed;
+}
+
 function validateHttpUrl(value, key, errors) {
   if (!value) return;
 
@@ -69,6 +89,11 @@ export function loadConfig(env = process.env) {
     errors,
   );
 
+  const botControllerUserId = optionalSnowflake(
+    env,
+    "BOT_CONTROLLER_USER_ID",
+    errors,
+  );
   const guildId = optionalSnowflake(env, "DISCORD_GUILD_ID", errors);
   const adminUserId = optionalSnowflake(env, "ADMIN_USER_ID", errors);
   const adminLogChannelId = optionalSnowflake(
@@ -81,11 +106,19 @@ export function loadConfig(env = process.env) {
 
   const config = {
     discordToken,
+    botControllerUserId,
     guildId,
     adminUserId,
     adminLogChannelId,
     supabaseUrl,
     supabaseServiceRoleKey,
+    maxSourceServers: parseMaxSourceServers(env.MAX_SOURCE_SERVERS, errors),
+    monitorDestinationServer: parseBoolean(
+      env.MONITOR_DESTINATION_SERVER,
+      false,
+      "MONITOR_DESTINATION_SERVER",
+      errors,
+    ),
     ignoreBots: parseBoolean(env.IGNORE_BOTS, true, "IGNORE_BOTS", errors),
     port: parsePort(env.PORT, errors),
   };
