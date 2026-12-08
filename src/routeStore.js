@@ -2,7 +2,11 @@ import { MAX_SOURCE_SERVERS_LIMIT } from "./config.js";
 
 function isEligibleSourceGuild(
   guildId,
-  { excludedGuildId = null, includeDestinationServer = false, singleGuildId = null },
+  {
+    excludedGuildId = null,
+    includeDestinationServer = false,
+    singleGuildId = null,
+  },
 ) {
   if (singleGuildId && guildId !== singleGuildId) {
     return false;
@@ -28,6 +32,32 @@ export function createRouteStore({
   let skippedGuilds = [];
   let hydrated = false;
 
+  // Multi-tenant isolated state:
+  const tenantsById = new Map();
+  const tenantServersByTenantId = new Map();
+  const tenantIdsByGuildId = new Map();
+
+  function rebuildTenantGuildIndex() {
+    tenantIdsByGuildId.clear();
+
+    for (const [tenantId, tenant] of tenantsById.entries()) {
+      const servers = tenantServersByTenantId.get(tenantId) ?? [];
+      for (const server of servers) {
+        if (!tenantIdsByGuildId.has(server.guildId)) {
+          tenantIdsByGuildId.set(server.guildId, new Set());
+        }
+        tenantIdsByGuildId.get(server.guildId).add(tenantId);
+      }
+
+      if (tenant.monitorDestinationServer && tenant.destinationGuildId) {
+        if (!tenantIdsByGuildId.has(tenant.destinationGuildId)) {
+          tenantIdsByGuildId.set(tenant.destinationGuildId, new Set());
+        }
+        tenantIdsByGuildId.get(tenant.destinationGuildId).add(tenantId);
+      }
+    }
+  }
+
   async function safePersistServers(toUpsert, toDeleteIds) {
     try {
       if (toDeleteIds.length > 0) {
@@ -50,21 +80,298 @@ export function createRouteStore({
     },
 
     async refresh() {
-      const [loadedDestination, loadedServers] = await Promise.all([
-        database.getGlobalDestination(),
-        database.listMonitoredServers(),
+      const [
+        loadedDestination,
+        loadedServers,
+        loadedTenants,
+        loadedTenantServers,
+      ] = await Promise.all([
+        database.getGlobalDestination?.() ?? null,
+        database.listMonitoredServers?.() ?? [],
+        database.listTenants?.() ?? [],
+        database.listAllTenantServers?.() ?? [],
       ]);
 
       destination = loadedDestination ?? null;
       monitoredServers = (loadedServers ?? []).slice(0, maxSourceServers);
+
+      tenantsById.clear();
+      tenantServersByTenantId.clear();
+
+      for (const tenant of loadedTenants ?? []) {
+        tenantsById.set(tenant.tenantId, tenant);
+        tenantServersByTenantId.set(tenant.tenantId, []);
+      }
+
+      for (const server of loadedTenantServers ?? []) {
+        if (!tenantsById.has(server.tenantId)) continue;
+        const list = tenantServersByTenantId.get(server.tenantId);
+        const cap =
+          tenantsById.get(server.tenantId)?.maxSourceServers ??
+          maxSourceServers;
+        if (list.length < cap) {
+          list.push(server);
+        }
+      }
+
+      rebuildTenantGuildIndex();
       hydrated = true;
 
       return {
         destination,
         monitoredServers: [...monitoredServers],
+        tenantsCount: tenantsById.size,
       };
     },
 
+    // ── Multi-tenant methods ───────────────────────────────────────────────────
+    getTenant(tenantId) {
+      const tenant = tenantsById.get(tenantId);
+      if (!tenant) return null;
+
+      return {
+        ...tenant,
+        monitoredServers: [...(tenantServersByTenantId.get(tenantId) ?? [])],
+      };
+    },
+
+    listTenants() {
+      return [...tenantsById.values()].map((tenant) => ({
+        ...tenant,
+        monitoredServers: [
+          ...(tenantServersByTenantId.get(tenant.tenantId) ?? []),
+        ],
+      }));
+    },
+
+    async ensureTenant({ tenantId, username, globalName = null, avatarUrl = null }) {
+      const existing = tenantsById.get(tenantId);
+      const next = {
+        tenantId,
+        username: username ?? existing?.username ?? "unknown",
+        globalName: globalName ?? existing?.globalName ?? null,
+        avatarUrl: avatarUrl ?? existing?.avatarUrl ?? null,
+        destinationGuildId: existing?.destinationGuildId ?? null,
+        destinationGuildName: existing?.destinationGuildName ?? null,
+        destinationChannelId: existing?.destinationChannelId ?? null,
+        destinationChannelName: existing?.destinationChannelName ?? null,
+        adminDmUserId: existing?.adminDmUserId ?? null,
+        maxSourceServers: existing?.maxSourceServers ?? maxSourceServers,
+        monitorDestinationServer: existing?.monitorDestinationServer ?? false,
+        ignoreBots: existing?.ignoreBots ?? true,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const saved = database.upsertTenant
+        ? await database.upsertTenant(next)
+        : next;
+      tenantsById.set(tenantId, saved);
+      if (!tenantServersByTenantId.has(tenantId)) {
+        tenantServersByTenantId.set(tenantId, []);
+      }
+      rebuildTenantGuildIndex();
+      hydrated = true;
+      return this.getTenant(tenantId);
+    },
+
+    async updateTenantSettings(tenantId, patch) {
+      const existing = tenantsById.get(tenantId);
+      if (!existing) {
+        throw new Error(`Tenant ${tenantId} does not exist.`);
+      }
+
+      const next = {
+        ...existing,
+        ...patch,
+        tenantId,
+        maxSourceServers: existing.maxSourceServers ?? maxSourceServers,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const saved = database.upsertTenant
+        ? await database.upsertTenant(next)
+        : next;
+      tenantsById.set(tenantId, saved);
+
+      if (!saved.monitorDestinationServer && saved.destinationGuildId) {
+        const list = tenantServersByTenantId.get(tenantId) ?? [];
+        const hadDestination = list.some(
+          (entry) => entry.guildId === saved.destinationGuildId,
+        );
+        if (hadDestination) {
+          tenantServersByTenantId.set(
+            tenantId,
+            list.filter((entry) => entry.guildId !== saved.destinationGuildId),
+          );
+          if (database.deleteTenantServer) {
+            await database.deleteTenantServer({
+              tenantId,
+              guildId: saved.destinationGuildId,
+            });
+          }
+        }
+      }
+
+      rebuildTenantGuildIndex();
+      return this.getTenant(tenantId);
+    },
+
+    async addTenantServer(tenantId, { guildId, guildName }) {
+      const tenant = tenantsById.get(tenantId);
+      if (!tenant) {
+        throw new Error(`Tenant ${tenantId} does not exist.`);
+      }
+
+      if (
+        !tenant.monitorDestinationServer &&
+        tenant.destinationGuildId &&
+        guildId === tenant.destinationGuildId
+      ) {
+        return {
+          status: "ignored_destination",
+          count: (tenantServersByTenantId.get(tenantId) ?? []).length,
+          maxSourceServers: tenant.maxSourceServers ?? maxSourceServers,
+        };
+      }
+
+      const list = [...(tenantServersByTenantId.get(tenantId) ?? [])];
+      const cap = tenant.maxSourceServers ?? maxSourceServers;
+      const existingIndex = list.findIndex((entry) => entry.guildId === guildId);
+
+      if (existingIndex >= 0) {
+        const existing = list[existingIndex];
+        const nextName = guildName ?? existing.guildName;
+        if (nextName !== existing.guildName) {
+          const updated = database.upsertTenantServer
+            ? await database.upsertTenantServer({
+                tenantId,
+                guildId,
+                guildName: nextName,
+                addedAt: existing.addedAt,
+              })
+            : { ...existing, guildName: nextName };
+          list[existingIndex] = updated;
+          tenantServersByTenantId.set(tenantId, list);
+          rebuildTenantGuildIndex();
+        }
+        return {
+          status: "already_monitored",
+          count: list.length,
+          maxSourceServers: cap,
+          server: list[existingIndex],
+        };
+      }
+
+      if (list.length >= cap) {
+        return {
+          status: "capacity_full",
+          count: list.length,
+          maxSourceServers: cap,
+        };
+      }
+
+      const added = database.upsertTenantServer
+        ? await database.upsertTenantServer({
+            tenantId,
+            guildId,
+            guildName: guildName ?? "Unknown Server",
+            addedAt: new Date().toISOString(),
+          })
+        : {
+            tenantId,
+            guildId,
+            guildName: guildName ?? "Unknown Server",
+            addedAt: new Date().toISOString(),
+          };
+
+      list.push(added);
+      tenantServersByTenantId.set(tenantId, list);
+      rebuildTenantGuildIndex();
+
+      return {
+        status: "added",
+        count: list.length,
+        maxSourceServers: cap,
+        server: added,
+      };
+    },
+
+    async removeTenantServer(tenantId, guildId) {
+      const list = tenantServersByTenantId.get(tenantId) ?? [];
+      const existed = list.some((entry) => entry.guildId === guildId);
+      if (!existed) {
+        return { removed: false, count: list.length };
+      }
+
+      if (database.deleteTenantServer) {
+        await database.deleteTenantServer({ tenantId, guildId });
+      }
+      const next = list.filter((entry) => entry.guildId !== guildId);
+      tenantServersByTenantId.set(tenantId, next);
+      rebuildTenantGuildIndex();
+
+      return { removed: true, count: next.length };
+    },
+
+    async removeGuildFromAllTenants(guildId) {
+      const affectedTenants = tenantIdsByGuildId.get(guildId);
+      if (!affectedTenants || affectedTenants.size === 0) return [];
+
+      const removedFor = [];
+      for (const tenantId of [...affectedTenants]) {
+        const result = await this.removeTenantServer(tenantId, guildId);
+        if (result.removed) {
+          removedFor.push(tenantId);
+        }
+      }
+      return removedFor;
+    },
+
+    resolveTenantDeliveries({ memberGuildId, isBot }) {
+      const tenantIds = tenantIdsByGuildId.get(memberGuildId);
+      if (!tenantIds || tenantIds.size === 0) return [];
+
+      const deliveries = [];
+      for (const tenantId of tenantIds) {
+        const tenant = tenantsById.get(tenantId);
+        if (!tenant) continue;
+        if (tenant.ignoreBots && isBot) continue;
+
+        const channels = tenant.destinationChannelId
+          ? [
+              {
+                channelId: tenant.destinationChannelId,
+                destinationGuildId: tenant.destinationGuildId,
+                destinationGuildName: tenant.destinationGuildName,
+                destinationChannelName: tenant.destinationChannelName,
+                routeId: null,
+                source: "tenant",
+              },
+            ]
+          : [];
+
+        const dmUsers = tenant.adminDmUserId
+          ? [
+              {
+                userId: tenant.adminDmUserId,
+                routeId: null,
+                source: "tenant",
+              },
+            ]
+          : [];
+
+        if (channels.length === 0 && dmUsers.length === 0) continue;
+
+        deliveries.push({
+          tenantId,
+          destinations: { channels, dmUsers },
+        });
+      }
+
+      return deliveries;
+    },
+
+    // ── Legacy global / .env / slash-command mode ─────────────────────────────
     getMonitoredServers() {
       return [...monitoredServers];
     },

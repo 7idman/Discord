@@ -131,6 +131,7 @@ test("builds a database row matching the migration columns", () => {
 
   const record = buildMemberJoinRecord({
     eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe3",
+    tenantId: "999999999999999999",
     member,
     delivery,
     joinedAt,
@@ -138,6 +139,7 @@ test("builds a database row matching the migration columns", () => {
 
   assert.deepEqual(record, {
     event_id: "86f92e4e-9e52-42b7-bce6-0fda55740fe3",
+    tenant_id: "999999999999999999",
     guild_id: "123456789012345678",
     guild_name: "Test Server",
     user_id: "223456789012345678",

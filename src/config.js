@@ -79,6 +79,25 @@ function validateHttpUrl(value, key, errors) {
   }
 }
 
+function resolvePublicBaseUrl(env, errors) {
+  const explicit = env.PUBLIC_BASE_URL?.trim();
+  if (explicit) {
+    validateHttpUrl(explicit, "PUBLIC_BASE_URL", errors);
+    return explicit.replace(/\/+$/, "");
+  }
+
+  const railwayDomain = env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  if (railwayDomain) {
+    const candidate = railwayDomain.startsWith("http")
+      ? railwayDomain
+      : `https://${railwayDomain}`;
+    validateHttpUrl(candidate, "RAILWAY_PUBLIC_DOMAIN", errors);
+    return candidate.replace(/\/+$/, "");
+  }
+
+  return null;
+}
+
 export function loadConfig(env = process.env) {
   const errors = [];
   const discordToken = required(env, "DISCORD_BOT_TOKEN", errors);
@@ -88,6 +107,15 @@ export function loadConfig(env = process.env) {
     "SUPABASE_SERVICE_ROLE_KEY",
     errors,
   );
+
+  const discordApplicationId = optionalSnowflake(
+    env,
+    "DISCORD_APPLICATION_ID",
+    errors,
+  );
+  const discordClientSecret = env.DISCORD_CLIENT_SECRET?.trim() || null;
+  const publicBaseUrl = resolvePublicBaseUrl(env, errors);
+  const sessionSecret = env.SESSION_SECRET?.trim() || null;
 
   const botControllerUserId = optionalSnowflake(
     env,
@@ -106,6 +134,10 @@ export function loadConfig(env = process.env) {
 
   const config = {
     discordToken,
+    discordApplicationId,
+    discordClientSecret,
+    publicBaseUrl,
+    sessionSecret,
     botControllerUserId,
     guildId,
     adminUserId,

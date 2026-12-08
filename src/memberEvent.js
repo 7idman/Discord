@@ -78,11 +78,18 @@ export function inspectMemberAdminStatus(member) {
   };
 }
 
-export function buildMemberJoinRecord({ eventId, member, delivery, joinedAt }) {
+export function buildMemberJoinRecord({
+  eventId,
+  tenantId = null,
+  member,
+  delivery,
+  joinedAt,
+}) {
   const adminStatus = inspectMemberAdminStatus(member);
 
   return {
     event_id: eventId,
+    tenant_id: tenantId,
     guild_id: member.guild.id,
     guild_name: member.guild.name,
     user_id: member.user.id,

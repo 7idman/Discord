@@ -1,0 +1,421 @@
+import { dashboardClientScript } from "./clientScript.js";
+import {
+  authShell,
+  dashboardShell,
+  documentShell,
+  esc,
+  icon,
+} from "./layout.js";
+
+export function renderLandingPage({
+  oauthConfigured,
+  inviteUrl,
+  authError = "",
+  nonce = "",
+}) {
+  const errBanner = authError
+    ? `<div class="state err" role="alert"><b>Could not complete sign-in</b><span>${esc(authError)}</span></div>`
+    : "";
+
+  const loginAction = oauthConfigured
+    ? `<a class="btn btn-primary" href="/auth/login">${icon("bolt")}<span class="btn-label">Continue with Discord</span></a>`
+    : `<div class="well amber"><b>Discord OAuth2 not configured yet</b><p>Add <code>DISCORD_APPLICATION_ID</code> and <code>DISCORD_CLIENT_SECRET</code> in <code>.env</code> (and set the redirect URL to <code>/auth/callback</code> in Discord Developer Portal) to enable sign-in.</p></div>`;
+
+  const inviteAction = inviteUrl
+    ? `<a class="btn btn-quiet" href="/auth/bot-invite">${icon("plus")}<span class="btn-label">Add bot to a server</span></a>`
+    : "";
+
+  const formHtml = `
+${errBanner}
+<div class="stack">
+  <div class="actions">${loginAction}${inviteAction}</div>
+  <hr class="rule">
+  <div class="stack">
+    <h3>How it works in 3 quick steps</h3>
+    <ol class="steps">
+      <li><span>Sign in with your Discord account so your workspace stays completely separate from other users.</span></li>
+      <li><span>Add the bot to your private admin server and pick your private admin channel as the destination.</span></li>
+      <li><span>Add or select up to <strong>40 source servers</strong>—every join sends a clickable <code>@mention</code> and shows if they are an Admin or regular member.</span></li>
+    </ol>
+  </div>
+</div>`;
+
+  const footerHtml = `<div class="auth-links"><a href="/guide">Read the complete non-developer guide</a></div>`;
+
+  return authShell({
+    title: "JoinWatch | Multi-Tenant Discord Join Notifier",
+    heading: "Sign in to your Control Centre",
+    lead: "Connect your own Discord servers, choose your private admin channel, and track every member join in one isolated workspace.",
+    formHtml,
+    footerHtml,
+    nonce,
+    side: {
+      brand: "JoinWatch",
+      headline:
+        "Forward member joins across servers into your private admin channel.",
+      copy: "Each user gets an isolated workspace powered by Discord OAuth2 and Supabase. Alerts include clickable @mentions and admin status for every new member.",
+      items: [
+        ["Multi-tenant workspaces", "Isolated per Discord account"],
+        ["Server capacity", "Up to 40 source servers each"],
+        ["Joined user tags", "Clickable @mention + user ID"],
+        ["Role inspection", "Admin & non-admin alerts"],
+      ],
+    },
+  });
+}
+
+export function renderGuidePage({ signedIn = false, nonce = "" } = {}) {
+  const topBack = signedIn
+    ? `<a class="btn btn-primary btn-sm" href="/dashboard">Back to Control Centre</a>`
+    : `<a class="btn btn-primary btn-sm" href="/">Sign in with Discord</a>`;
+
+  const body = `
+<main class="guide-wrap" id="main">
+  <div class="view-head">
+    <div>
+      <p class="eyebrow">Beginner Guide</p>
+      <h1>How JoinWatch Works</h1>
+      <p>A plain-English walkthrough for setting up and running your multi-tenant Discord join alerts.</p>
+    </div>
+    ${topBack}
+  </div>
+
+  <section class="panel stack">
+    <h3>1. Why a private server channel instead of a Discord Group DM?</h3>
+    <p class="note">Discord strictly blocks all bots from joining private Group DMs (multi-person chats outside of a server). Creating a <strong>private text channel</strong> inside your own server (visible only to you and your admins) gives you the exact same private admin group chat experience.</p>
+  </section>
+
+  <section class="panel stack">
+    <h3>2. Your isolated workspace (up to 40 source servers)</h3>
+    <ol class="steps">
+      <li><span><strong>Sign in with Discord:</strong> Your servers, destination channel, and join logs are private to your account. Other users on this website cannot see or touch your setup.</span></li>
+      <li><span><strong>Pick your destination channel:</strong> On the Overview tab, pick your private server and private admin channel (and optionally a Discord User ID for backup DMs).</span></li>
+      <li><span><strong>Monitor up to 40 servers:</strong> Open the Servers tab and click <em>Monitor server</em> or <em>Add bot</em> for up to 40 source servers. Any new member who enters those servers—admin or non-admin—immediately triggers an alert with their clickable <code>@mention</code>.</span></li>
+    </ol>
+  </section>
+
+  <section class="panel stack">
+    <h3>3. Required Discord settings</h3>
+    <p class="note">In the Discord Developer Portal under <strong>Bot</strong>, make sure <strong>Server Members Intent</strong> is turned ON. In your private destination channel, give the bot role <strong>View Channel</strong>, <strong>Send Messages</strong>, and <strong>Embed Links</strong>. Under <strong>OAuth2 &gt; Redirects</strong>, add your site's <code>/auth/callback</code> URL.</p>
+  </section>
+</main>`;
+
+  return documentShell({
+    title: "Guide | JoinWatch",
+    bodyClass: "surface-guide",
+    body,
+    nonce,
+  });
+}
+
+export function renderDashboardPage({
+  tenant,
+  botOnline = false,
+  nonce = "",
+}) {
+  const nav = [
+    { id: "overview", label: "Overview", icon: "overview" },
+    { id: "servers", label: "Servers (40)", icon: "servers" },
+    { id: "logs", label: "Join Logs", icon: "logs" },
+    { id: "settings", label: "Settings", icon: "settings" },
+  ];
+
+  const overviewHtml = `
+<div class="view-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h2 id="h-overview">Overview</h2>
+    <p>Choose where alerts drop, monitor up to 40 source servers, and inspect recent joins.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-quiet btn-sm" href="/auth/bot-invite">${icon("plus", "i-sm")}<span>Add bot to server</span></a>
+    <button type="button" class="btn btn-dark btn-sm" id="testAlertBtn">${icon("bell", "i-sm")}<span class="btn-label">Send test alert</span></button>
+  </div>
+</div>
+
+<div class="band">
+  <div class="band-in">
+    <dl class="readouts">
+      <div class="ro" id="roBotBox" data-state="${botOnline ? "online" : "offline"}">
+        <dt>Bot connection</dt>
+        <dd><i class="dot" aria-hidden="true"></i><span id="roBot">${botOnline ? "Online" : "Connecting"}</span></dd>
+        <small id="roBotSub">Checking Discord gateway…</small>
+      </div>
+      <div class="ro">
+        <dt>Destination channel</dt>
+        <dd><span id="roDest">${tenant.destinationChannelName ? `#${esc(tenant.destinationChannelName)}` : "Not set yet"}</span></dd>
+        <small id="roDestSub">${tenant.destinationGuildName ? esc(tenant.destinationGuildName) : "Pick a destination channel below"}</small>
+      </div>
+      <div class="ro">
+        <dt>Monitored servers</dt>
+        <dd><span id="roServers">${tenant.monitoredServers.length} / ${tenant.maxSourceServers}</span></dd>
+        <small>Maximum 40 source servers per account</small>
+      </div>
+      <div class="ro">
+        <dt>Joins (last 24h)</dt>
+        <dd><span id="roJoins">0</span></dd>
+        <small>Logged to your private history</small>
+      </div>
+    </dl>
+    <figure class="spark">
+      <figcaption><b id="ovTotal">0 joins</b><span>Last 24 hours</span></figcaption>
+      <div class="bars" id="ovBars" role="img" aria-label="Member joins per hour over the last 24 hours"></div>
+      <div class="axis" id="ovAxis" aria-hidden="true"></div>
+    </figure>
+  </div>
+</div>
+
+<div class="grid cols-main">
+  <section class="panel" aria-labelledby="destHeading">
+    <div class="panel-head">
+      <div>
+        <h3 id="destHeading">Destination Private Channel</h3>
+        <p class="sub">All member joins from your monitored servers will post here with a clickable <code>@mention</code> and admin status.</p>
+      </div>
+    </div>
+    <form id="destinationForm" class="form-grid" aria-labelledby="destHeading">
+      <div class="field">
+        <label for="destGuildSelect">Destination server</label>
+        <select id="destGuildSelect" name="destinationGuildId" class="select" required>
+          <option value="">Loading servers…</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="destChannelSelect">Private admin channel</label>
+        <select id="destChannelSelect" name="destinationChannelId" class="select" required>
+          <option value="">Choose a destination server first</option>
+        </select>
+      </div>
+      <div class="field wide">
+        <label for="destAdminDmInput">Optional backup Admin DM User ID</label>
+        <input id="destAdminDmInput" name="adminDmUserId" class="input mono" type="text" inputmode="numeric" placeholder="Optional 17-20 digit Discord User ID" autocomplete="off" spellcheck="false">
+        <span class="hint">Leave blank if you only want alerts posted inside the private channel.</span>
+      </div>
+      <div class="wide actions">
+        <button type="submit" class="btn btn-primary" id="saveDestBtn"><span class="btn-label">Save destination</span></button>
+        <span class="form-msg" id="destMsg" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="recentHeading">
+    <div class="panel-head">
+      <div>
+        <h3 id="recentHeading">Latest Joins</h3>
+        <p class="sub">Most recent members detected across your servers.</p>
+      </div>
+      <a class="btn btn-quiet btn-sm" href="#logs">View all</a>
+    </div>
+    <div class="state" id="recentJoinsEmpty">
+      <b>No joins recorded yet</b>
+      <span>Once a new member enters any of your monitored servers, their join card will appear here.</span>
+    </div>
+    <ul class="server-list" id="recentJoinsList"></ul>
+  </section>
+</div>`;
+
+  const serversHtml = `
+<div class="view-head">
+  <div>
+    <p class="eyebrow">Routing</p>
+    <h2 id="h-servers">Monitored Source Servers</h2>
+    <p>Attach up to <strong>${tenant.maxSourceServers} source servers</strong>. Any user who joins them (admin or non-admin) sends an alert to your destination channel.</p>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-quiet btn-sm" id="refreshServersBtn">${icon("refresh", "i-sm")}<span class="btn-label">Refresh list</span></button>
+    <a class="btn btn-primary btn-sm" href="/auth/bot-invite">${icon("plus", "i-sm")}<span>Add bot to new server</span></a>
+  </div>
+</div>
+
+<section class="panel stack">
+  <div class="progress-row">
+    <span>Source server slots</span>
+    <span id="capCountLabel" class="num">${tenant.monitoredServers.length} of ${tenant.maxSourceServers} used</span>
+  </div>
+  <div class="progress"><i id="capProgressBar"></i></div>
+</section>
+
+<div class="grid cols-2">
+  <section class="panel" aria-labelledby="monH">
+    <div class="panel-head">
+      <div>
+        <h3 id="monH">Currently Monitoring</h3>
+        <p class="sub">Joins in these servers alert your destination channel.</p>
+      </div>
+    </div>
+    <div class="state" id="monitoredServersEmpty" hidden>
+      <b>No servers monitored yet</b>
+      <span>Pick any available server on the right or click <em>Add bot to new server</em>.</span>
+    </div>
+    <ul class="server-list" id="monitoredServersList"></ul>
+  </section>
+
+  <section class="panel" aria-labelledby="availH">
+    <div class="panel-head">
+      <div>
+        <h3 id="availH">Available to Monitor</h3>
+        <p class="sub">Servers you are in where the bot is already installed.</p>
+      </div>
+    </div>
+    <div class="state" id="availableServersEmpty" hidden>
+      <b>All matching servers are already monitored</b>
+      <span>Need another server? Add the bot to it below.</span>
+    </div>
+    <ul class="server-list" id="availableServersList"></ul>
+  </section>
+</div>
+
+<section class="panel" aria-labelledby="inviteH">
+  <div class="panel-head">
+    <div>
+      <h3 id="inviteH">Your Other Discord Servers</h3>
+      <p class="sub">Servers you belong to where the bot has not been added yet. Adding the bot from here automatically monitors it (if under 40).</p>
+    </div>
+  </div>
+  <div class="state" id="inviteServersEmpty" hidden>
+    <b>The bot is already in all of your Discord servers</b>
+    <span>Everything looks connected.</span>
+  </div>
+  <ul class="server-list" id="inviteServersList"></ul>
+</section>`;
+
+  const logsHtml = `
+<div class="view-head">
+  <div>
+    <p class="eyebrow">Audit Trail</p>
+    <h2 id="h-logs">Join Logs</h2>
+    <p>Isolated history of member joins across your monitored servers.</p>
+  </div>
+  <button type="button" class="btn btn-quiet btn-sm" id="refreshLogsBtn">${icon("refresh", "i-sm")}<span class="btn-label">Refresh logs</span></button>
+</div>
+
+<div class="panel toolbar">
+  <search>
+    <div class="search">
+      ${icon("search")}
+      <label class="sr-only" for="logsSearch">Search join logs</label>
+      <input id="logsSearch" class="input" type="search" placeholder="Search by username, display name, user ID, or server" autocomplete="off" spellcheck="false">
+    </div>
+  </search>
+  <div class="chips" id="logFilterChips" role="group" aria-label="Filter join logs">
+    <button type="button" data-filter="all" aria-pressed="true">All joins</button>
+    <button type="button" data-filter="admins" aria-pressed="false">Admins only</button>
+    <button type="button" data-filter="non_admins" aria-pressed="false">Non-admins</button>
+    <button type="button" data-filter="errors" aria-pressed="false">Delivery errors</button>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="state" id="logsEmpty" hidden>
+    <b>No matching join events</b>
+    <span>New joins appear here automatically as people enter your monitored servers.</span>
+  </div>
+  <div tabindex="0" role="region" aria-labelledby="logsTableCaption" class="table-wrapper">
+    <table class="tbl">
+      <caption id="logsTableCaption">Recent member joins for your workspace</caption>
+      <thead>
+        <tr>
+          <th scope="col">Member</th>
+          <th scope="col">Admin status</th>
+          <th scope="col">Source server</th>
+          <th scope="col">Joined</th>
+          <th scope="col">Delivery</th>
+        </tr>
+      </thead>
+      <tbody id="logsRows"></tbody>
+    </table>
+  </div>
+</section>`;
+
+  const settingsHtml = `
+<div class="view-head">
+  <div>
+    <p class="eyebrow">Preferences</p>
+    <h2 id="h-settings">Workspace Settings</h2>
+    <p>Customize how your workspace filters joins and delivers alerts.</p>
+  </div>
+</div>
+
+<div class="grid cols-2">
+  <section class="panel" aria-labelledby="prefH">
+    <div class="panel-head">
+      <div>
+        <h3 id="prefH">Alert Preferences</h3>
+        <p class="sub">Saved privately to your tenant profile.</p>
+      </div>
+    </div>
+    <form id="settingsForm" class="stack" aria-labelledby="prefH">
+      <div class="toggles">
+        <label class="toggle" for="setIgnoreBots">
+          <span>
+            <b>Ignore other bots joining</b>
+            <small>Recommended. Keep on so only human accounts trigger alerts.</small>
+          </span>
+          <input id="setIgnoreBots" class="sw" type="checkbox">
+        </label>
+        <label class="toggle" for="setMonitorDest">
+          <span>
+            <b>Also monitor destination server</b>
+            <small>Keep off so your private admin server does not send alerts about itself.</small>
+          </span>
+          <input id="setMonitorDest" class="sw" type="checkbox">
+        </label>
+      </div>
+      <div class="field">
+        <label for="setAdminDm">Backup Admin DM User ID</label>
+        <input id="setAdminDm" class="input mono" type="text" inputmode="numeric" placeholder="Optional 17-20 digit Discord User ID" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn btn-primary" id="saveSettingsBtn"><span class="btn-label">Save preferences</span></button>
+        <span class="form-msg" id="settingsMsg" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel stack" aria-labelledby="helpH">
+    <div class="panel-head">
+      <div>
+        <h3 id="helpH">Quick Tips</h3>
+        <p class="sub">Everything stays isolated to your Discord account.</p>
+      </div>
+    </div>
+    <div class="well">
+      <b>Private channel permissions</b>
+      <p>Make sure the bot role has <strong>View Channel</strong>, <strong>Send Messages</strong>, and <strong>Embed Links</strong> inside your private admin channel.</p>
+    </div>
+    <div class="well ev">
+      <b>Need the beginner guide?</b>
+      <p>Open the <a href="/guide">step-by-step non-developer guide</a> anytime to share setup instructions with clients.</p>
+    </div>
+  </section>
+</div>`;
+
+  const topActions = `
+<a class="btn btn-quiet btn-sm" href="/guide">${icon("guide", "i-sm")}<span class="btn-label">Guide</span></a>
+<form method="POST" action="/auth/logout" style="display:inline">
+  <button type="submit" class="btn btn-quiet btn-sm">${icon("logout", "i-sm")}<span class="btn-label">Sign out</span></button>
+</form>`;
+
+  return dashboardShell({
+    title: "Control Centre | JoinWatch",
+    nav,
+    identity: {
+      name: tenant.globalName || tenant.username,
+      sub: `@${tenant.username}`,
+      avatarUrl: tenant.avatarUrl,
+    },
+    status: {
+      state: botOnline ? "online" : "offline",
+      label: botOnline ? "Bot Online" : "Connecting",
+    },
+    topActions,
+    views: [
+      { id: "overview", title: "Overview", html: overviewHtml },
+      { id: "servers", title: "Servers", html: serversHtml },
+      { id: "logs", title: "Join Logs", html: logsHtml },
+      { id: "settings", title: "Settings", html: settingsHtml },
+    ],
+    script: dashboardClientScript(),
+    nonce,
+  });
+}

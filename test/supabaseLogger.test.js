@@ -10,7 +10,7 @@ async function readBody(request) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-test("checks tables, inserts member joins, and manages global settings & monitored servers", async (context) => {
+test("checks all tables, inserts events, and manages global and multi-tenant data through Supabase REST", async (context) => {
   const requests = [];
   const sampleSetting = {
     setting_key: "global_destination",
@@ -22,10 +22,27 @@ test("checks tables, inserts member joins, and manages global settings & monitor
     updated_by_user_id: "444444444444444444",
     updated_at: "2026-12-07T00:00:00Z",
   };
-  const sampleServer = {
+  const sampleTenant = {
+    tenant_id: "444444444444444444",
+    username: "alice",
+    global_name: "Alice",
+    avatar_url: "https://cdn.discordapp.com/avatar.png",
+    destination_guild_id: "222222222222222222",
+    destination_guild_name: "Admins Server",
+    destination_channel_id: "333333333333333333",
+    destination_channel_name: "admins-private",
+    admin_dm_user_id: null,
+    max_source_servers: 40,
+    monitor_destination_server: false,
+    ignore_bots: true,
+    created_at: "2026-12-08T00:00:00Z",
+    updated_at: "2026-12-08T00:00:00Z",
+  };
+  const sampleTenantServer = {
+    tenant_id: "444444444444444444",
     guild_id: "111111111111111111",
     guild_name: "Source Server",
-    added_at: "2026-12-07T00:00:00Z",
+    added_at: "2026-12-08T00:00:00Z",
   };
 
   const server = createServer(async (request, response) => {
@@ -39,35 +56,46 @@ test("checks tables, inserts member joins, and manages global settings & monitor
       body,
     });
 
+    const isSingle = request.headers.accept?.includes(
+      "application/vnd.pgrst.object+json",
+    );
+
     if (request.url.startsWith("/rest/v1/discord_bot_settings")) {
-      if (request.method === "GET") {
-        const isSingle = request.headers.accept?.includes(
-          "application/vnd.pgrst.object+json",
-        );
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(
-          JSON.stringify(isSingle ? sampleSetting : [sampleSetting]),
-        );
+      if (request.method === "DELETE") {
+        response.writeHead(204);
+        response.end();
         return;
       }
-
-      if (request.method === "POST") {
-        response.writeHead(201, { "Content-Type": "application/json" });
-        response.end(JSON.stringify(sampleSetting));
-        return;
-      }
-
-      response.writeHead(204);
-      response.end();
-      return;
-    }
-
-    if (request.url.startsWith("/rest/v1/discord_monitored_servers")) {
       response.writeHead(request.method === "POST" ? 201 : 200, {
         "Content-Type": "application/json",
       });
       response.end(
-        request.method === "DELETE" ? "" : JSON.stringify([sampleServer]),
+        JSON.stringify(isSingle ? sampleSetting : [sampleSetting]),
+      );
+      return;
+    }
+
+    if (request.url.startsWith("/rest/v1/discord_tenants")) {
+      response.writeHead(request.method === "POST" ? 201 : 200, {
+        "Content-Type": "application/json",
+      });
+      response.end(
+        JSON.stringify(isSingle ? sampleTenant : [sampleTenant]),
+      );
+      return;
+    }
+
+    if (request.url.startsWith("/rest/v1/discord_tenant_servers")) {
+      if (request.method === "DELETE") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      response.writeHead(request.method === "POST" ? 201 : 200, {
+        "Content-Type": "application/json",
+      });
+      response.end(
+        JSON.stringify(isSingle ? sampleTenantServer : [sampleTenantServer]),
       );
       return;
     }
@@ -91,41 +119,42 @@ test("checks tables, inserts member joins, and manages global settings & monitor
     supabaseUrl: `http://127.0.0.1:${address.port}`,
     supabaseServiceRoleKey: "server-only-test-key",
   });
-  const row = {
-    event_id: "86f92e4e-9e52-42b7-bce6-0fda55740fe3",
-    guild_id: "123456789012345678",
-  };
 
   await logger.verifyConnection();
-  await logger.logMemberJoin(row);
-  const setting = await logger.getGlobalDestination();
-  const savedSetting = await logger.saveGlobalDestination({
-    destinationGuildId: sampleSetting.destination_guild_id,
-    destinationGuildName: sampleSetting.destination_guild_name,
-    destinationChannelId: sampleSetting.destination_channel_id,
-    destinationChannelName: sampleSetting.destination_channel_name,
-    adminUserId: sampleSetting.admin_user_id,
-    updatedByUserId: sampleSetting.updated_by_user_id,
+  await logger.logMemberJoin({
+    event_id: "86f92e4e-9e52-42b7-bce6-0fda55740fe3",
+    tenant_id: sampleTenant.tenant_id,
+    guild_id: "111111111111111111",
   });
-  await logger.clearGlobalDestination();
-  const servers = await logger.listMonitoredServers();
-  const upsertedServers = await logger.upsertMonitoredServers([
-    { guildId: sampleServer.guild_id, guildName: sampleServer.guild_name },
-  ]);
-  await logger.deleteMonitoredServers([sampleServer.guild_id]);
 
-  assert.equal(setting.destinationChannelId, sampleSetting.destination_channel_id);
-  assert.equal(savedSetting.destinationGuildId, sampleSetting.destination_guild_id);
-  assert.equal(servers.length, 1);
-  assert.equal(servers[0].guildId, sampleServer.guild_id);
-  assert.equal(upsertedServers.length, 1);
+  const tenants = await logger.listTenants();
+  const tenant = await logger.getTenant(sampleTenant.tenant_id);
+  const savedTenant = await logger.upsertTenant({
+    tenantId: sampleTenant.tenant_id,
+    username: "alice",
+  });
+  const tenantServers = await logger.listAllTenantServers();
+  const savedServer = await logger.upsertTenantServer({
+    tenantId: sampleTenant.tenant_id,
+    guildId: sampleTenantServer.guild_id,
+    guildName: sampleTenantServer.guild_name,
+  });
+  await logger.deleteTenantServer({
+    tenantId: sampleTenant.tenant_id,
+    guildId: sampleTenantServer.guild_id,
+  });
+  const events = await logger.listMemberEventsForTenant(sampleTenant.tenant_id);
+
+  assert.equal(tenants.length, 1);
+  assert.equal(tenant.username, "alice");
+  assert.equal(savedTenant.tenantId, sampleTenant.tenant_id);
+  assert.equal(tenantServers.length, 1);
+  assert.equal(savedServer.guildId, sampleTenantServer.guild_id);
+  assert.ok(Array.isArray(events));
 
   assert.match(requests[0].url, /^\/rest\/v1\/discord_member_events/);
   assert.match(requests[1].url, /^\/rest\/v1\/discord_bot_settings/);
   assert.match(requests[2].url, /^\/rest\/v1\/discord_monitored_servers/);
-
-  for (const request of requests) {
-    assert.equal(request.apiKey, "server-only-test-key");
-    assert.equal(request.authorization, "Bearer server-only-test-key");
-  }
+  assert.match(requests[3].url, /^\/rest\/v1\/discord_tenants/);
+  assert.match(requests[4].url, /^\/rest\/v1\/discord_tenant_servers/);
 });

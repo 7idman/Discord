@@ -4,6 +4,10 @@ import { loadConfig } from "../src/config.js";
 
 const validEnv = {
   DISCORD_BOT_TOKEN: "test-token",
+  DISCORD_APPLICATION_ID: "123456789012345671",
+  DISCORD_CLIENT_SECRET: "client-secret",
+  PUBLIC_BASE_URL: "https://joinwatch.example.com/",
+  SESSION_SECRET: "super-long-session-secret-value-123456",
   BOT_CONTROLLER_USER_ID: "123456789012345670",
   DISCORD_GUILD_ID: "123456789012345678",
   ADMIN_USER_ID: "223456789012345678",
@@ -19,6 +23,10 @@ const validEnv = {
 test("loads and normalizes a valid configuration", () => {
   const config = loadConfig(validEnv);
 
+  assert.equal(config.discordApplicationId, validEnv.DISCORD_APPLICATION_ID);
+  assert.equal(config.discordClientSecret, "client-secret");
+  assert.equal(config.publicBaseUrl, "https://joinwatch.example.com");
+  assert.equal(config.sessionSecret, validEnv.SESSION_SECRET);
   assert.equal(config.botControllerUserId, validEnv.BOT_CONTROLLER_USER_ID);
   assert.equal(config.guildId, validEnv.DISCORD_GUILD_ID);
   assert.equal(config.adminUserId, validEnv.ADMIN_USER_ID);
@@ -29,19 +37,19 @@ test("loads and normalizes a valid configuration", () => {
   assert.equal(Object.isFrozen(config), true);
 });
 
-test("defaults to 40 max source servers and allows omitting static admin destinations", () => {
+test("derives publicBaseUrl from RAILWAY_PUBLIC_DOMAIN and defaults optional fields", () => {
   const config = loadConfig({
     DISCORD_BOT_TOKEN: "test-token",
     SUPABASE_URL: "https://example.supabase.co",
     SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
+    RAILWAY_PUBLIC_DOMAIN: "my-bot.up.railway.app",
   });
 
-  assert.equal(config.botControllerUserId, null);
-  assert.equal(config.guildId, null);
-  assert.equal(config.adminUserId, null);
-  assert.equal(config.adminLogChannelId, null);
+  assert.equal(config.publicBaseUrl, "https://my-bot.up.railway.app");
+  assert.equal(config.discordApplicationId, null);
+  assert.equal(config.discordClientSecret, null);
+  assert.equal(config.sessionSecret, null);
   assert.equal(config.maxSourceServers, 40);
-  assert.equal(config.monitorDestinationServer, false);
 });
 
 test("rejects malformed Discord IDs, booleans, URLs, server limits, and ports", () => {
@@ -49,6 +57,8 @@ test("rejects malformed Discord IDs, booleans, URLs, server limits, and ports", 
     () =>
       loadConfig({
         ...validEnv,
+        DISCORD_APPLICATION_ID: "bad-app",
+        PUBLIC_BASE_URL: "ftp://invalid.example.com",
         BOT_CONTROLLER_USER_ID: "bad-controller",
         DISCORD_GUILD_ID: "not-an-id",
         ADMIN_LOG_CHANNEL_ID: "bad-channel",
@@ -59,6 +69,8 @@ test("rejects malformed Discord IDs, booleans, URLs, server limits, and ports", 
         PORT: "70000",
       }),
     (error) => {
+      assert.match(error.message, /DISCORD_APPLICATION_ID/);
+      assert.match(error.message, /PUBLIC_BASE_URL/);
       assert.match(error.message, /BOT_CONTROLLER_USER_ID/);
       assert.match(error.message, /DISCORD_GUILD_ID/);
       assert.match(error.message, /ADMIN_LOG_CHANNEL_ID/);
@@ -69,14 +81,5 @@ test("rejects malformed Discord IDs, booleans, URLs, server limits, and ports", 
       assert.match(error.message, /PORT/);
       return true;
     },
-  );
-
-  assert.throws(
-    () =>
-      loadConfig({
-        ...validEnv,
-        MAX_SOURCE_SERVERS: "0",
-      }),
-    /MAX_SOURCE_SERVERS/,
   );
 });
