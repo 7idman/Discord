@@ -18,7 +18,7 @@ function formatRolesField(roles) {
     return "None";
   }
 
-  const escaped = roles.map((role) => escapeMarkdown(role));
+  const escaped = roles.map((role) => Util.escapeMarkdown(role));
   const selected = [];
   let length = 0;
 
