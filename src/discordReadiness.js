@@ -1,5 +1,3 @@
-import { Events } from "discord.js";
-
 export function trackDiscordReadiness(client, state) {
   let initialized = false;
   const unavailableShards = new Set();
@@ -15,15 +13,15 @@ export function trackDiscordReadiness(client, state) {
     state.discordReady = initialized && unavailableShards.size === 0;
   }
 
-  client.once(Events.ClientReady, () => {
+  client.once("ready", () => {
     initialized = true;
     state.discordReady = unavailableShards.size === 0;
   });
 
-  client.on(Events.ShardReconnecting, markUnavailable);
-  client.on(Events.ShardDisconnect, (_event, shardId) => {
+  client.on("shardReconnecting", markUnavailable);
+  client.on("shardDisconnect", (_event, shardId) => {
     markUnavailable(shardId);
   });
-  client.on(Events.ShardReady, markAvailable);
-  client.on(Events.ShardResume, markAvailable);
+  client.on("shardReady", markAvailable);
+  client.on("shardResume", markAvailable);
 }
