@@ -2,8 +2,10 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+# The repository currently does not include a lockfile. Install from the
+# exact direct dependency versions declared in package.json.
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
 
 COPY . .
 
