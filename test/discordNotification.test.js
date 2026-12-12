@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PermissionFlagsBits } from "discord.js";
 import { notifyAdmin } from "../src/discordNotification.js";
+
+const ADMINISTRATOR_PERMISSION = 1n << 3n;
 
 function createMember({ isAdmin = false } = {}) {
   return {
@@ -22,7 +23,7 @@ function createMember({ isAdmin = false } = {}) {
     },
     permissions: {
       has: (flag) =>
-        isAdmin && flag === PermissionFlagsBits.Administrator,
+        isAdmin && flag === ADMINISTRATOR_PERMISSION,
     },
     roles: {
       cache: new Map(),
@@ -73,14 +74,14 @@ test("attaches clickable @mention, handle, and non-admin status to admin destina
   assert.match(delivered.content, /<@223456789012345678>/);
   assert.match(delivered.content, /@new\\_member/);
   assert.match(delivered.content, /Not an admin \(Regular member\)/);
-  assert.equal(delivered.embeds[0].data.title, "New member joined");
+  assert.equal(delivered.embeds[0].title, "New member joined");
   assert.ok(
-    delivered.embeds[0].data.description.includes("<@223456789012345678>"),
+    delivered.embeds[0].description.includes("<@223456789012345678>"),
   );
   assert.ok(
-    delivered.embeds[0].data.description.includes("New \\*Member\\*"),
+    delivered.embeds[0].description.includes("New \\*Member\\*"),
   );
-  const adminField = delivered.embeds[0].data.fields.find(
+  const adminField = delivered.embeds[0].fields.find(
     (field) => field.name === "Admin status",
   );
   assert.equal(adminField?.value, "Not an admin (Regular member)");
@@ -121,7 +122,7 @@ test("also sends alerts when the joined user IS an admin and supports test mode"
   assert.equal(result.routeResults[0].route_id, "route-1");
   assert.match(sent[0].message.content, /^\[TEST\] /);
   assert.match(sent[0].message.content, /— \*\*Admin\*\*$/);
-  assert.equal(sent[0].message.embeds[0].data.title, "Test member join alert");
+  assert.equal(sent[0].message.embeds[0].title, "Test member join alert");
 });
 
 test("reports one failed destination without blocking the other", async () => {
