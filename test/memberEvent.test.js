@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PermissionFlagsBits } from "discord.js";
 import {
   accountAgeInDays,
   buildMemberJoinRecord,
@@ -8,6 +7,8 @@ import {
   inspectMemberAdminStatus,
   toDiscordTimestamp,
 } from "../src/memberEvent.js";
+
+const ADMINISTRATOR_PERMISSION = 1n << 3n;
 
 test("formats Discord timestamps using whole Unix seconds", () => {
   assert.equal(
@@ -69,7 +70,7 @@ test("detects owner, administrator, and regular non-admin members with roles", (
     guild: { id: "100", ownerId: "999" },
     user: { id: "201" },
     permissions: {
-      has: (flag) => flag === PermissionFlagsBits.Administrator,
+      has: (flag) => flag === ADMINISTRATOR_PERMISSION,
     },
   });
   assert.equal(admin.isAdmin, true);
