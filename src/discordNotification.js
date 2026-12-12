@@ -1,10 +1,12 @@
-import { EmbedBuilder, escapeMarkdown, userMention } from "discord.js";
+import { MessageEmbed, Util } from "discord.js-selfbot-v13";
 import {
   accountAgeInDays,
   formatUserHandle,
   inspectMemberAdminStatus,
   toDiscordTimestamp,
 } from "./memberEvent.js";
+
+const FRESH_ACCOUNT_THRESHOLD_DAYS = 7;
 
 function normalizeError(error) {
   if (error instanceof Error) return error.message;
@@ -39,22 +41,44 @@ export function buildJoinNotificationMessage({
   eventId,
   joinedAt,
   isTest = false,
+  raidSurgeCount = 0,
 }) {
   const createdAt = member.user.createdAt;
   const ageDays = accountAgeInDays(createdAt, joinedAt);
-  const safeGuildName = escapeMarkdown(member.guild.name);
-  const safeDisplayName = escapeMarkdown(member.displayName);
+  const isFreshAccount =
+    ageDays !== null && ageDays < FRESH_ACCOUNT_THRESHOLD_DAYS;
+  const isRaidSurge = raidSurgeCount >= 5;
+  const safeGuildName = Util.escapeMarkdown(member.guild.name);
+  const safeDisplayName = Util.escapeMarkdown(member.displayName);
   const handle = formatUserHandle(member.user);
-  const safeHandle = escapeMarkdown(handle);
-  const mention = userMention(member.user.id);
+  const safeHandle = Util.escapeMarkdown(handle);
+  const mention = `<@${member.user.id}>`;
   const adminStatus = inspectMemberAdminStatus(member);
 
   const prefix = isTest ? "[TEST] " : "";
-  const title = isTest ? "Test member join alert" : "New member joined";
-  const content = `${prefix}New member joined **${safeGuildName}**: ${mention} (${safeHandle}) — **${adminStatus.label}**`;
+  const alertTags = [];
+  if (isRaidSurge) alertTags.push(`RAID SURGE: ${raidSurgeCount} joins/60s`);
+  if (isFreshAccount) alertTags.push(`NEW ACCOUNT: ${ageDays}d old`);
+  const tagSuffix = alertTags.length > 0 ? ` [${alertTags.join(" | ")}]` : "";
 
-  const embed = new EmbedBuilder()
-    .setColor(isTest ? 0x5865f2 : adminStatus.isAdmin ? 0xfee75c : 0x57f287)
+  const title = isTest ? "Test member join alert" : "New member joined";
+  const content = `${prefix}New member joined **${safeGuildName}**: ${mention} (${safeHandle}) — **${adminStatus.label}**${tagSuffix}`;
+
+  const embedColor = isTest
+    ? 0x5865f2
+    : isRaidSurge
+      ? 0xed4245
+      : adminStatus.isAdmin || isFreshAccount
+        ? 0xfee75c
+        : 0x57f287;
+
+  const ageLabel =
+    ageDays === null
+      ? "Unknown"
+      : `${ageDays} day${ageDays === 1 ? "" : "s"}${isFreshAccount ? " (Fresh account)" : ""}`;
+
+  const embed = new MessageEmbed()
+    .setColor(embedColor)
     .setTitle(title)
     .setDescription(
       `${mention} (**${safeDisplayName}**) joined **${safeGuildName}**.`,
@@ -103,24 +127,49 @@ export function buildJoinNotificationMessage({
       },
       {
         name: "Account age at join",
-        value:
-          ageDays === null
-            ? "Unknown"
-            : `${ageDays} day${ageDays === 1 ? "" : "s"}`,
+        value: ageLabel,
         inline: false,
       },
     )
     .setFooter({ text: `Event ${eventId}` })
     .setTimestamp(joinedAt);
 
+  const plainFallback = [
+    content,
+    `> **User ID:** \`${member.user.id}\` | **Account age:** ${ageLabel}`,
+    `> **Roles:** ${formatRolesField(adminStatus.roles)} | **Members:** ${member.guild.memberCount}`,
+  ].join("\n");
+
   return {
     content,
     embeds: [embed],
+    plainFallback,
     allowedMentions: {
       parse: [],
       users: [member.user.id],
     },
   };
+}
+
+async function sendWithEmbedFallback(target, message) {
+  const payload = {
+    content: message.content,
+    embeds: message.embeds,
+    allowedMentions: message.allowedMentions,
+  };
+  try {
+    await target.send(payload);
+  } catch (error) {
+    const msg = normalizeError(error);
+    if (/embed|missing permissions|50013/i.test(msg) && message.plainFallback) {
+      await target.send({
+        content: message.plainFallback,
+        allowedMentions: message.allowedMentions,
+      });
+      return;
+    }
+    throw error;
+  }
 }
 
 function resolveFallbackDestinations(config) {
@@ -187,15 +236,21 @@ export async function notifyAdmin({
   eventId,
   joinedAt,
   isTest = false,
+  raidSurgeCount = 0,
+  deliveryQueue = null,
 }) {
   const message = buildJoinNotificationMessage({
     member,
     eventId,
     joinedAt,
     isTest,
+    raidSurgeCount,
   });
   const resolved = destinations ?? resolveFallbackDestinations(config);
   const attempts = [];
+  const dispatch = deliveryQueue
+    ? (fn) => deliveryQueue.enqueue(fn)
+    : (fn) => fn();
 
   for (const dmTarget of resolved.dmUsers ?? []) {
     attempts.push(
@@ -206,8 +261,10 @@ export async function notifyAdmin({
         destinationId: dmTarget.userId,
         routeId: dmTarget.routeId,
         operation: async () => {
-          const admin = await client.users.fetch(dmTarget.userId);
-          await admin.send(message);
+          await dispatch(async () => {
+            const admin = await client.users.fetch(dmTarget.userId);
+            await sendWithEmbedFallback(admin, message);
+          });
         },
       }),
     );
@@ -222,19 +279,21 @@ export async function notifyAdmin({
         destinationId: channelTarget.channelId,
         routeId: channelTarget.routeId,
         operation: async () => {
-          const channel = await client.channels.fetch(channelTarget.channelId);
+          await dispatch(async () => {
+            const channel = await client.channels.fetch(channelTarget.channelId);
 
-          if (
-            !channel ||
-            !channel.isTextBased() ||
-            typeof channel.send !== "function"
-          ) {
-            throw new Error(
-              `Channel ${channelTarget.channelId} does not point to a sendable text channel.`,
-            );
-          }
+            if (
+              !channel ||
+              !channel.isTextBased() ||
+              typeof channel.send !== "function"
+            ) {
+              throw new Error(
+                `Channel ${channelTarget.channelId} does not point to a sendable text channel.`,
+              );
+            }
 
-          await channel.send(message);
+            await sendWithEmbedFallback(channel, message);
+          });
         },
       }),
     );
