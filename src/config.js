@@ -2,17 +2,6 @@ const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 
 export const MAX_SOURCE_SERVERS_LIMIT = 40;
 
-function required(env, key, errors) {
-  const value = env[key]?.trim();
-
-  if (!value) {
-    errors.push(`${key} is required.`);
-    return "";
-  }
-
-  return value;
-}
-
 function optionalSnowflake(env, key, errors) {
   const value = env[key]?.trim() ?? "";
 
@@ -100,13 +89,28 @@ function resolvePublicBaseUrl(env, errors) {
 
 export function loadConfig(env = process.env) {
   const errors = [];
-  const discordToken = required(env, "DISCORD_BOT_TOKEN", errors);
-  const supabaseUrl = required(env, "SUPABASE_URL", errors);
-  const supabaseServiceRoleKey = required(
-    env,
-    "SUPABASE_SERVICE_ROLE_KEY",
-    errors,
-  );
+  const discordToken =
+    env.DISCORD_USER_TOKEN?.trim() ||
+    env.DISCORD_BOT_TOKEN?.trim() ||
+    "";
+  if (!discordToken) {
+    errors.push("DISCORD_USER_TOKEN (or DISCORD_BOT_TOKEN) is required.");
+  }
+
+  const supabaseUrl = env.SUPABASE_URL?.trim() || "";
+  if (!supabaseUrl) {
+    errors.push("SUPABASE_URL is required.");
+  }
+
+  const supabaseServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "";
+  if (!supabaseServiceRoleKey) {
+    errors.push("SUPABASE_SERVICE_ROLE_KEY is required.");
+  }
+
+  const commandPrefix = env.COMMAND_PREFIX?.trim() || "!";
+  if (commandPrefix.length > 5) {
+    errors.push("COMMAND_PREFIX must be 1 to 5 characters.");
+  }
 
   const discordApplicationId = optionalSnowflake(
     env,
@@ -134,6 +138,7 @@ export function loadConfig(env = process.env) {
 
   const config = {
     discordToken,
+    commandPrefix,
     discordApplicationId,
     discordClientSecret,
     publicBaseUrl,
