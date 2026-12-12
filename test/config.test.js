@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 
 const validEnv = {
-  DISCORD_BOT_TOKEN: "test-token",
+  DISCORD_USER_TOKEN: "test-token",
+  COMMAND_PREFIX: "!",
   DISCORD_APPLICATION_ID: "123456789012345671",
   DISCORD_CLIENT_SECRET: "client-secret",
   PUBLIC_BASE_URL: "https://joinwatch.example.com/",
@@ -23,6 +24,7 @@ const validEnv = {
 test("loads and normalizes a valid configuration", () => {
   const config = loadConfig(validEnv);
 
+  assert.equal(config.commandPrefix, "!");
   assert.equal(config.discordApplicationId, validEnv.DISCORD_APPLICATION_ID);
   assert.equal(config.discordClientSecret, "client-secret");
   assert.equal(config.publicBaseUrl, "https://joinwatch.example.com");
