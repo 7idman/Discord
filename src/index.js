@@ -1,18 +1,15 @@
 import "dotenv/config";
 
 import { randomUUID } from "node:crypto";
-import { Client, Events, GatewayIntentBits } from "discord.js";
-import {
-  extractApplicationOwnerIds,
-  handleAutocomplete,
-  handleCommandInteraction,
-  registerSlashCommands,
-} from "./commands.js";
+import { Client } from "discord.js-selfbot-v13";
+import { handleSelfMessageCommand } from "./commands.js";
 import { loadConfig } from "./config.js";
+import { createDeliveryQueue } from "./deliveryQueue.js";
 import { notifyAdmin } from "./discordNotification.js";
 import { trackDiscordReadiness } from "./discordReadiness.js";
 import { startHealthServer } from "./healthServer.js";
 import { buildMemberJoinRecord } from "./memberEvent.js";
+import { createMemberMonitor } from "./memberMonitor.js";
 import { createRouteStore } from "./routeStore.js";
 import { createSupabaseLogger } from "./supabaseLogger.js";
 import { createWebAuth } from "./webAuth.js";
@@ -34,14 +31,15 @@ const state = {
   lastMemberJoinAt: null,
 };
 
-let applicationOwnerIds = new Set();
 let resolvedEnvDestinationGuildId = null;
 let startupSyncPromise = null;
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  checkUpdate: false,
 });
 
+const deliveryQueue = createDeliveryQueue();
+const memberMonitor = createMemberMonitor({ client });
 trackDiscordReadiness(client, state);
 
 const healthServer = startHealthServer({
@@ -52,6 +50,7 @@ const healthServer = startHealthServer({
   routeStore,
   database,
   webAuth,
+  memberMonitor,
 });
 
 if (webAuth.ephemeralSecret) {
@@ -74,19 +73,7 @@ async function resolveEnvDestinationGuild(readyClient) {
   }
 }
 
-async function hydrateControllerOwners(readyClient) {
-  try {
-    const application = await readyClient.application.fetch();
-    applicationOwnerIds = extractApplicationOwnerIds(application);
-  } catch (error) {
-    console.warn(
-      `Could not fetch Discord application owner: ${errorMessage(error)}`,
-    );
-  }
-}
-
 async function runStartupSync(readyClient) {
-  await hydrateControllerOwners(readyClient);
   resolvedEnvDestinationGuildId = await resolveEnvDestinationGuild(readyClient);
 
   try {
@@ -124,6 +111,14 @@ async function runStartupSync(readyClient) {
     );
   }
 
+  const guildsToSubscribe = new Set(
+    syncResult.activeServers.map((s) => s.guildId),
+  );
+  for (const tenant of routeStore.listTenants()) {
+    for (const s of tenant.monitoredServers) guildsToSubscribe.add(s.guildId);
+  }
+  void memberMonitor.subscribeMany(guildsToSubscribe);
+
   console.info(
     `Global mode monitoring ${syncResult.activeServers.length}/${config.maxSourceServers} source server(s). Web OAuth2: ${webAuth.isOAuthConfigured(readyClient) ? "enabled" : "disabled (set DISCORD_APPLICATION_ID and DISCORD_CLIENT_SECRET)"}.`,
   );
@@ -140,7 +135,7 @@ async function notifyCapacityReached(guild) {
     config,
     resolvedEnvDestinationGuildId,
   });
-  const warningText = `Server **${guild.name}** (\`${guild.id}\`) was added, but the maximum limit of **${config.maxSourceServers}** monitored source servers in global mode is full. Use \`/server-remove\` or the web dashboard to manage monitored servers.`;
+  const warningText = `Server **${guild.name}** (\`${guild.id}\`) was added, but the maximum limit of **${config.maxSourceServers}** monitored source servers in global mode is full. Use \`${config.commandPrefix}server-remove\` or the web dashboard to manage monitored servers.`;
 
   if (effective.channelId) {
     try {
@@ -168,25 +163,15 @@ async function notifyCapacityReached(guild) {
   }
 }
 
-client.once(Events.ClientReady, (readyClient) => {
+client.once("ready", (readyClient) => {
   console.info(
-    `Discord bot ready as ${readyClient.user.tag} in ${readyClient.guilds.cache.size} server(s).`,
+    `Discord self-bot ready as ${readyClient.user.tag} in ${readyClient.guilds.cache.size} server(s). Command prefix: "${config.commandPrefix}"`,
   );
 
   startupSyncPromise = runStartupSync(readyClient);
-
-  void registerSlashCommands(readyClient)
-    .then(() => {
-      console.info(
-        "Slash commands registered (/set-destination, /clear-destination, /notify-status, /notify-test, /server-remove).",
-      );
-    })
-    .catch((error) => {
-      console.error(`Failed to register slash commands: ${errorMessage(error)}`);
-    });
 });
 
-client.on(Events.GuildCreate, (guild) => {
+client.on("guildCreate", (guild) => {
   void (async () => {
     if (startupSyncPromise) await startupSyncPromise;
 
@@ -201,60 +186,67 @@ client.on(Events.GuildCreate, (guild) => {
     });
 
     if (result.status === "added") {
+      memberMonitor.subscribeGuild(guild);
       console.info(
-        `Bot added to ${guild.name} (${guild.id}). Global monitor count: ${result.count}/${result.maxSourceServers}.`,
+        `Joined ${guild.name} (${guild.id}). Global monitor count: ${result.count}/${result.maxSourceServers}.`,
       );
     } else if (result.status === "capacity_full") {
       console.warn(
-        `Bot added to ${guild.name} (${guild.id}), but ${result.maxSourceServers}-server global limit is full.`,
+        `Joined ${guild.name} (${guild.id}), but ${result.maxSourceServers}-server global limit is full.`,
       );
       await notifyCapacityReached(guild);
     } else {
-      console.info(`Bot added to ${guild.name} (${guild.id}) (${result.status}).`);
+      console.info(`Joined ${guild.name} (${guild.id}) (${result.status}).`);
     }
   })().catch((error) => {
-    console.error(`GuildCreate handler error: ${errorMessage(error)}`);
+    console.error(`guildCreate handler error: ${errorMessage(error)}`);
   });
 });
 
-client.on(Events.GuildDelete, (guild) => {
+client.on("guildDelete", (guild) => {
   if (guild.available === false) return;
 
   void (async () => {
     if (startupSyncPromise) await startupSyncPromise;
     await routeStore.unregisterGuild(guild.id);
     await routeStore.removeGuildFromAllTenants(guild.id);
-    console.info(`Bot removed from ${guild.name ?? guild.id}; cleaned up monitored routes.`);
+    console.info(`Left/removed from ${guild.name ?? guild.id}; cleaned up monitored routes.`);
   })().catch((error) => {
-    console.error(`GuildDelete handler error: ${errorMessage(error)}`);
+    console.error(`guildDelete handler error: ${errorMessage(error)}`);
   });
 });
 
-client.on(Events.InteractionCreate, (interaction) => {
-  if (interaction.isAutocomplete()) {
-    void handleAutocomplete(interaction, { routeStore }).catch((error) => {
-      console.error(`Autocomplete error: ${errorMessage(error)}`);
-    });
-    return;
-  }
+client.on("messageCreate", (message) => {
+  void (async () => {
+    if (startupSyncPromise) await startupSyncPromise;
 
-  if (interaction.isChatInputCommand()) {
-    void (async () => {
-      if (startupSyncPromise) await startupSyncPromise;
-      await handleCommandInteraction(interaction, {
-        client,
-        routeStore,
-        config,
-        applicationOwnerIds,
-        resolvedEnvDestinationGuildId,
-      });
-    })().catch((error) => {
-      console.error(`Command error: ${errorMessage(error)}`);
+    if (message.type === "GUILD_MEMBER_JOIN") {
+      const member = await memberMonitor.resolveMemberFromJoinMessage(message);
+      if (member) {
+        await handleMemberJoin(member);
+      }
+      return;
+    }
+
+    await handleSelfMessageCommand(message, {
+      client,
+      routeStore,
+      config,
+      resolvedEnvDestinationGuildId,
+      memberMonitor,
     });
-  }
+  })().catch((error) => {
+    console.error(`messageCreate handler error: ${errorMessage(error)}`);
+  });
 });
 
-async function deliverAndLog({ tenantId, destinations, member, joinedAt }) {
+async function deliverAndLog({
+  tenantId,
+  destinations,
+  member,
+  joinedAt,
+  raidSurgeCount,
+}) {
   const eventId = randomUUID();
   const delivery = await notifyAdmin({
     client,
@@ -263,6 +255,8 @@ async function deliverAndLog({ tenantId, destinations, member, joinedAt }) {
     destinations,
     eventId,
     joinedAt,
+    raidSurgeCount,
+    deliveryQueue,
   });
 
   if (delivery.errors.length > 0) {
@@ -292,8 +286,11 @@ async function deliverAndLog({ tenantId, destinations, member, joinedAt }) {
 
 async function handleMemberJoin(member) {
   if (startupSyncPromise) await startupSyncPromise;
+  if (!member?.guild?.id || !member?.user?.id) return;
+  if (!memberMonitor.shouldProcessJoin(member.guild.id, member.user.id)) return;
 
   const joinedAt = member.joinedAt ?? new Date();
+  const raidSurgeCount = memberMonitor.recordGuildJoinVelocity(member.guild.id);
   const tenantDeliveries = routeStore.resolveTenantDeliveries({
     memberGuildId: member.guild.id,
     isBot: member.user.bot,
@@ -343,6 +340,7 @@ async function handleMemberJoin(member) {
       destinations: entry.destinations,
       member,
       joinedAt,
+      raidSurgeCount,
     }),
   );
 
@@ -353,6 +351,7 @@ async function handleMemberJoin(member) {
         destinations: { channels: extraChannels, dmUsers: extraDmUsers },
         member,
         joinedAt,
+        raidSurgeCount,
       }),
     );
   }
@@ -360,13 +359,13 @@ async function handleMemberJoin(member) {
   await Promise.all(jobs);
 }
 
-client.on(Events.GuildMemberAdd, (member) => {
+client.on("guildMemberAdd", (member) => {
   void handleMemberJoin(member).catch((error) => {
     console.error(`Unhandled member-join error: ${errorMessage(error)}`);
   });
 });
 
-client.on(Events.Error, (error) => {
+client.on("error", (error) => {
   console.error(`Discord client error: ${errorMessage(error)}`);
 });
 
