@@ -1,4 +1,4 @@
-import { PermissionFlagsBits } from "discord.js";
+const ADMINISTRATOR_PERMISSION = 1n << 3n;
 
 export function toDiscordTimestamp(value, style = "F") {
   const date = value instanceof Date ? value : new Date(value);
@@ -39,7 +39,7 @@ export function inspectMemberAdminStatus(member) {
   );
   const hasAdministrator =
     typeof member?.permissions?.has === "function"
-      ? Boolean(member.permissions.has(PermissionFlagsBits.Administrator))
+      ? Boolean(member.permissions.has(ADMINISTRATOR_PERMISSION))
       : false;
   const isAdmin = isOwner || hasAdministrator;
 
