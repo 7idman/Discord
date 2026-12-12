@@ -99,7 +99,7 @@ export function buildHourlyBuckets(events, now = new Date()) {
     const slot = new Date(cutoff + index * hourMs);
     buckets.push({
       key: String(index),
-      label: `${String(slot.getHours()).padStart(2, "0")}:00`,
+      label: `${String(slot.getHours()).padStart(2, "0")}:${String(slot.getMinutes()).padStart(2, "0")}`,
       count: 0,
     });
   }
