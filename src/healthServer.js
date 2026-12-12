@@ -775,9 +775,11 @@ export function startHealthServer({
       if (!auth) return;
 
       const body = await readJsonBody(request);
-      const adminDmUserId = body.adminDmUserId
-        ? String(body.adminDmUserId).trim()
-        : null;
+      const adminDmUserId = Object.hasOwn(body, "adminDmUserId")
+        ? body.adminDmUserId
+          ? String(body.adminDmUserId).trim()
+          : null
+        : auth.tenant.adminDmUserId;
       if (adminDmUserId && !SNOWFLAKE_PATTERN.test(adminDmUserId)) {
         sendJson(response, 400, {
           error: "Backup Admin DM User ID must be a 17-20 digit Discord ID.",
