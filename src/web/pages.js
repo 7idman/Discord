@@ -139,7 +139,7 @@ export function renderDashboardPage({
       <div class="ro" id="roBotBox" data-state="${botOnline ? "online" : "offline"}">
         <dt>Bot connection</dt>
         <dd><i class="dot" aria-hidden="true"></i><span id="roBot">${botOnline ? "Online" : "Connecting"}</span></dd>
-        <small id="roBotSub">Checking Discord gateway…</small>
+        <small id="roBotSub">Checking self-bot gateway…</small>
       </div>
       <div class="ro">
         <dt>Destination channel</dt>
@@ -406,7 +406,7 @@ export function renderDashboardPage({
     },
     status: {
       state: botOnline ? "online" : "offline",
-      label: botOnline ? "Bot Online" : "Connecting",
+      label: botOnline ? "Self-Bot Online" : "Connecting",
     },
     topActions,
     views: [
