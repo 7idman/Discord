@@ -1,10 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MessageFlags } from "discord.js";
-import {
-  handleAutocomplete,
-  handleCommandInteraction,
-} from "../src/commands.js";
+import { handleSelfMessageCommand } from "../src/commands.js";
 import { createRouteStore } from "../src/routeStore.js";
 
 function createFakeStore() {
@@ -35,7 +31,7 @@ function createFakeStore() {
 
 function createFixtures() {
   const sentMessages = [];
-  const controllerId = "444444444444444444";
+  const selfUserId = "444444444444444444";
 
   const sourceGuild = {
     id: "111111111111111111",
@@ -56,8 +52,6 @@ function createFixtures() {
     send: async (payload) => {
       sentMessages.push(payload);
     },
-    // Intentionally grants zero permissions via permissionsFor to verify setup
-    // does NOT block saving destination channels on permission pre-checks.
     permissionsFor: () => ({ has: () => false }),
   };
 
@@ -68,9 +62,7 @@ function createFixtures() {
   };
 
   const client = {
-    application: {
-      owner: { id: controllerId },
-    },
+    user: { id: selfUserId, username: "self_user" },
     guilds: {
       cache: new Map([
         [sourceGuild.id, sourceGuild],
@@ -92,7 +84,7 @@ function createFixtures() {
   };
 
   return {
-    controllerId,
+    selfUserId,
     sourceGuild,
     destGuild,
     destChannel,
@@ -101,49 +93,35 @@ function createFixtures() {
   };
 }
 
-function createInteraction({
-  commandName,
+function createMessage({
+  content,
+  client,
   guild,
   channel,
-  user,
+  author,
   member,
-  strings = {},
-  channels = {},
-  users = {},
-  booleans = {},
 }) {
-  const replies = [];
+  const actions = [];
   return {
-    commandName,
-    inGuild: () => Boolean(guild),
+    content,
+    client,
     guild,
-    guildId: guild?.id ?? null,
     channel,
-    channelId: channel?.id ?? null,
-    user,
+    author,
     member,
-    replies,
-    options: {
-      getString: (name) => strings[name] ?? null,
-      getChannel: (name) => channels[name] ?? null,
-      getUser: (name) => users[name] ?? null,
-      getBoolean: (name) => booleans[name] ?? null,
-    },
-    deferReply: async (opts) => {
-      replies.push({ type: "defer", opts });
-    },
-    editReply: async (content) => {
-      replies.push({ type: "edit", content });
+    actions,
+    edit: async (text) => {
+      actions.push({ type: "edit", content: text });
     },
     reply: async (payload) => {
-      replies.push({ type: "reply", payload });
+      actions.push({ type: "reply", content: payload });
     },
   };
 }
 
-test("bot controller without server admin permissions can set destination, test, view status, and remove servers", async () => {
+test("self-bot owner can set destination, test, view status, and remove servers via prefix commands", async () => {
   const {
-    controllerId,
+    selfUserId,
     sourceGuild,
     destGuild,
     destChannel,
@@ -151,131 +129,126 @@ test("bot controller without server admin permissions can set destination, test,
     sentMessages,
   } = createFixtures();
   const routeStore = createFakeStore();
+  const config = { commandPrefix: "!" };
 
-  const controllerUser = {
-    id: controllerId,
-    username: "bot_controller",
+  const selfUser = {
+    id: selfUserId,
+    username: "self_user",
     discriminator: "0",
     bot: false,
     createdAt: new Date("2026-08-01T00:00:00Z"),
     displayAvatarURL: () => "https://cdn.discordapp.com/avatar.png",
   };
-  // Deliberately has NO ManageGuild / Administrator permissions in either server.
   const nonAdminMember = {
     permissions: { has: () => false },
     roles: { cache: new Map() },
   };
 
-  const setDest = createInteraction({
-    commandName: "set-destination",
+  const setDest = createMessage({
+    content: "!set-destination",
+    client,
     guild: destGuild,
     channel: destChannel,
-    user: controllerUser,
+    author: selfUser,
     member: nonAdminMember,
   });
 
-  await handleCommandInteraction(setDest, {
+  await handleSelfMessageCommand(setDest, {
     client,
     routeStore,
-    config: {},
+    config,
   });
 
-  assert.equal(setDest.replies[0].opts.flags, MessageFlags.Ephemeral);
-  assert.match(setDest.replies[1].content, /Global destination saved/);
-  assert.match(setDest.replies[1].content, /1\/40/);
+  assert.equal(setDest.actions[0].type, "edit");
+  assert.match(setDest.actions[0].content, /Global destination saved/);
+  assert.match(setDest.actions[0].content, /1\/40/);
   assert.equal(routeStore.isGuildMonitored(sourceGuild.id), true);
   assert.equal(routeStore.isGuildMonitored(destGuild.id), false);
 
-  const statusInteraction = createInteraction({
-    commandName: "notify-status",
+  const statusMsg = createMessage({
+    content: "!notify-status",
+    client,
     guild: destGuild,
     channel: destChannel,
-    user: controllerUser,
+    author: selfUser,
     member: nonAdminMember,
   });
-  await handleCommandInteraction(statusInteraction, {
+  await handleSelfMessageCommand(statusMsg, {
     client,
     routeStore,
-    config: {},
+    config,
   });
-  assert.match(statusInteraction.replies[1].content, /1\/40/);
-  assert.match(statusInteraction.replies[1].content, /Source Community/);
+  assert.match(statusMsg.actions[0].content, /1\/40/);
+  assert.match(statusMsg.actions[0].content, /Source Community/);
 
-  const testInteraction = createInteraction({
-    commandName: "notify-test",
+  const testMsg = createMessage({
+    content: "!notify-test",
+    client,
     guild: destGuild,
     channel: destChannel,
-    user: controllerUser,
+    author: selfUser,
     member: nonAdminMember,
   });
-  await handleCommandInteraction(testInteraction, {
+  await handleSelfMessageCommand(testMsg, {
     client,
     routeStore,
-    config: {},
+    config,
   });
   assert.equal(sentMessages.length, 1);
-  assert.match(sentMessages[0].content, new RegExp(`<@${controllerId}>`));
-  assert.match(testInteraction.replies[1].content, /Sent to <#333333333333333333>/);
+  assert.match(sentMessages[0].content, new RegExp(`<@${selfUserId}>`));
+  assert.match(testMsg.actions[0].content, /Sent to <#333333333333333333>/);
 
-  const removeInteraction = createInteraction({
-    commandName: "server-remove",
+  const removeMsg = createMessage({
+    content: `!server-remove ${sourceGuild.id}`,
+    client,
     guild: destGuild,
     channel: destChannel,
-    user: controllerUser,
+    author: selfUser,
     member: nonAdminMember,
-    strings: { server: sourceGuild.id },
   });
-  await handleCommandInteraction(removeInteraction, {
+  await handleSelfMessageCommand(removeMsg, {
     client,
     routeStore,
-    config: {},
+    config,
   });
-  assert.match(removeInteraction.replies[1].content, /0\/40/);
+  assert.match(removeMsg.actions[0].content, /0\/40/);
   assert.equal(routeStore.isGuildMonitored(sourceGuild.id), false);
+
+  const reAddMsg = createMessage({
+    content: `!server-add ${sourceGuild.id}`,
+    client,
+    guild: destGuild,
+    channel: destChannel,
+    author: selfUser,
+    member: nonAdminMember,
+  });
+  await handleSelfMessageCommand(reAddMsg, {
+    client,
+    routeStore,
+    config,
+  });
+  assert.match(reAddMsg.actions[0].content, /Monitoring \*\*Source Community\*\*/);
+  assert.equal(routeStore.isGuildMonitored(sourceGuild.id), true);
 });
 
-test("rejects non-controller users from changing the bot destination", async () => {
+test("ignores commands sent by other users", async () => {
   const { destGuild, destChannel, client } = createFixtures();
   const routeStore = createFakeStore();
 
-  const strangerInteraction = createInteraction({
-    commandName: "set-destination",
+  const strangerMsg = createMessage({
+    content: "!set-destination",
+    client,
     guild: destGuild,
     channel: destChannel,
-    user: { id: "777777777777777777", username: "stranger" },
+    author: { id: "777777777777777777", username: "stranger" },
     member: { permissions: { has: () => true } },
   });
 
-  await handleCommandInteraction(strangerInteraction, {
+  await handleSelfMessageCommand(strangerMsg, {
     client,
     routeStore,
-    config: {},
+    config: { commandPrefix: "!" },
   });
 
-  assert.equal(strangerInteraction.replies[0].type, "reply");
-  assert.match(
-    strangerInteraction.replies[0].payload.content,
-    /Only the bot controller/,
-  );
-});
-
-test("autocomplete lists monitored source servers", async () => {
-  const { sourceGuild } = createFixtures();
-  const routeStore = createFakeStore();
-  await routeStore.registerGuild(sourceGuild);
-
-  let choices = [];
-  await handleAutocomplete(
-    {
-      commandName: "server-remove",
-      options: { getFocused: () => "source" },
-      respond: async (result) => {
-        choices = result;
-      },
-    },
-    { routeStore },
-  );
-
-  assert.equal(choices.length, 1);
-  assert.equal(choices[0].value, sourceGuild.id);
+  assert.equal(strangerMsg.actions.length, 0);
 });
