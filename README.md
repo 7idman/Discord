@@ -4,6 +4,24 @@ JoinWatch is a Discord server-join monitoring service with a web Control Centre,
 
 > **Important architecture note:** the current runtime uses `discord.js-selfbot-v13` and authenticates with a Discord user-account token. It is not currently an ordinary Discord bot installation. The self-bot library is archived, and Discord warns that automating a user account is prohibited and can result in account action. Do not use a primary/personal account or expose its token. This project should be migrated to Discord's supported bot model before being offered as a general public service.
 
+## Discord credential: user token vs bot token
+
+Yes: `DISCORD_USER_TOKEN` is a **personal Discord user-account token**. In the current code, that credential is supplied to the self-bot client so the process connects as that user account. It is not a Discord application bot token, and it is not the same thing as the OAuth2 credentials used when a person signs in to the web dashboard.
+
+This distinction matters:
+
+- A **user token** authenticates a human Discord account. Automating that account as a self-bot is not supported by Discord and can put the account at risk. Do not use a primary account, collect customer user tokens, or offer this as a production integration.
+- A **bot token** belongs to a Discord application and authenticates an official bot user installed into servers with the appropriate permissions. This is the supported integration model this project should migrate to.
+- **OAuth2 dashboard sign-in** identifies the person using JoinWatch; it does not itself connect a Discord bot or grant permission to monitor server joins.
+
+The current configuration is a legacy self-bot implementation. This README documents what the existing variable means; it is not an endorsement or a setup guide for self-bot use. Never share a user token in chat, screenshots, support tickets, or source control.
+
+## Multi-tenant status
+
+The dashboard/database may expose user workspaces, but the Discord runtime currently loads one process-wide credential. That means it is **not yet independently multi-tenant at the Discord-connection layer**: customers do not each have an isolated, supported Discord integration simply because they have separate dashboard accounts.
+
+See [MULTI_TENANT_PLAN.md](./MULTI_TENANT_PLAN.md) for the recommended supported architecture and migration stages.
+
 ## What it does
 
 - Provides a web dashboard with Discord OAuth sign-in.
