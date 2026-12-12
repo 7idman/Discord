@@ -90,30 +90,31 @@ function passesFetchMetadata(request) {
   return site === "same-origin" || site === "same-site" || site === "none";
 }
 
-function buildHourlyBuckets(events) {
-  const now = new Date();
+export function buildHourlyBuckets(events, now = new Date()) {
   const buckets = [];
-  const countByHourKey = new Map();
+  const hourMs = 3_600_000;
+  const cutoff = now.getTime() - 24 * hourMs;
 
-  for (let offset = 23; offset >= 0; offset -= 1) {
-    const slot = new Date(now.getTime() - offset * 3_600_000);
-    const key = `${slot.getUTCFullYear()}-${slot.getUTCMonth()}-${slot.getUTCDate()}-${slot.getUTCHours()}`;
-    const label = `${String(slot.getHours()).padStart(2, "0")}:00`;
-    buckets.push({ key, label, count: 0 });
-    countByHourKey.set(key, buckets[buckets.length - 1]);
+  for (let index = 0; index < 24; index += 1) {
+    const slot = new Date(cutoff + index * hourMs);
+    buckets.push({
+      key: String(index),
+      label: `${String(slot.getHours()).padStart(2, "0")}:${String(slot.getMinutes()).padStart(2, "0")}`,
+      count: 0,
+    });
   }
 
   let joinsLast24h = 0;
-  const cutoff = now.getTime() - 24 * 3_600_000;
 
-  for (const event of events) {
-    const joined = new Date(event.joined_at);
-    if (Number.isNaN(joined.getTime()) || joined.getTime() < cutoff) continue;
+  for (const event of events ?? []) {
+    const joinedAt = new Date(event.joined_at).getTime();
+    if (!Number.isFinite(joinedAt) || joinedAt < cutoff || joinedAt > now.getTime()) {
+      continue;
+    }
+
     joinsLast24h += 1;
-
-    const key = `${joined.getUTCFullYear()}-${joined.getUTCMonth()}-${joined.getUTCDate()}-${joined.getUTCHours()}`;
-    const bucket = countByHourKey.get(key);
-    if (bucket) bucket.count += 1;
+    const index = Math.min(23, Math.floor((joinedAt - cutoff) / hourMs));
+    buckets[index].count += 1;
   }
 
   return { hourlyBuckets: buckets, joinsLast24h };
