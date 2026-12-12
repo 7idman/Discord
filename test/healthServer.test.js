@@ -63,3 +63,62 @@ test("builds 24 rolling hourly buckets for the exact last 24 hours", () => {
     result.joinsLast24h,
   );
 });
+
+test("settings updates preserve the backup Admin DM unless explicitly changed", async (context) => {
+  const tenant = {
+    tenantId: "444444444444444444",
+    ignoreBots: true,
+    monitorDestinationServer: false,
+    adminDmUserId: "555555555555555555",
+  };
+  let lastPatch = null;
+  const routeStore = {
+    isHydrated: () => true,
+    getTenant: () => ({ ...tenant }),
+    updateTenantSettings: async (_tenantId, patch) => {
+      lastPatch = patch;
+      Object.assign(tenant, patch);
+      return { ...tenant };
+    },
+  };
+  const webAuth = {
+    readSession: () => ({
+      userId: tenant.tenantId,
+      username: "tester",
+      accessToken: "test-token",
+    }),
+  };
+  const server = startHealthServer({
+    port: 0,
+    state: { discordReady: true, supabaseReady: true, lastMemberJoinAt: null },
+    routeStore,
+    webAuth,
+  });
+  context.after(
+    () => new Promise((resolve) => server.close(() => resolve())),
+  );
+
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/api/me/settings`;
+
+  const partialUpdate = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ignoreBots: false }),
+  });
+  assert.equal(partialUpdate.status, 200);
+  assert.equal(lastPatch.adminDmUserId, "555555555555555555");
+  assert.equal(tenant.adminDmUserId, "555555555555555555");
+
+  const explicitClear = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adminDmUserId: "" }),
+  });
+  assert.equal(explicitClear.status, 200);
+  assert.equal(lastPatch.adminDmUserId, null);
+  assert.equal(tenant.adminDmUserId, null);
+});
+
