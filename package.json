@@ -2,7 +2,7 @@
   "name": "discord-join-admin-notifier",
   "version": "1.0.0",
   "private": true,
-  "description": "Multi-tenant Discord self-bot & Control Centre to notify admins when new members join and log events to Supabase.",
+  "description": "Discord join-monitoring dashboard prototype; supported multi-tenant bot architecture is documented separately.",
   "type": "module",
   "main": "src/index.js",
   "engines": {
