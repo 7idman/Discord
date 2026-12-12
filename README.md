@@ -1,105 +1,87 @@
-# JoinWatch — Multi-Tenant Discord Join Notifier & Control Centre
+# JoinWatch
 
-A multi-tenant Discord bot and Control Centre website (built in the clean paper-and-night visual style of Lights-MD) where anyone can sign in with Discord, pick their own private admin channel, and monitor up to **40 Discord servers**—with every user's workspace, servers, and join history kept completely isolated.
+JoinWatch is a Discord server-join monitoring service with a web Control Centre, per-user workspaces, configurable alert destinations, and searchable join history.
 
----
+> **Important architecture note:** the current runtime uses `discord.js-selfbot-v13` and authenticates with a Discord user-account token. It is not currently an ordinary Discord bot installation. The self-bot library is archived, and Discord warns that automating a user account is prohibited and can result in account action. Do not use a primary/personal account or expose its token. This project should be migrated to Discord's supported bot model before being offered as a general public service.
 
-## 1. What Does It Do?
+## What it does
 
-- **Multi-Tenant Web Dashboard (Isolated Per Account):**
-  Multiple people or teams can sign in with **Continue with Discord** on your website. Each user sees **only** their own servers, their own private destination channel, and their own join log history.
-- **Up to 40 Source Servers Per User:**
-  Each tenant can monitor up to **40 source servers** at once. When you click **Add bot** inside the website, Discord brings you straight back to your dashboard and automatically adds that server to your monitored list.
-- **Clickable `@` Mentions & Admin/Regular Status:**
-  Whenever **anyone** joins a monitored server (whether they are an Admin or a regular non-admin user), the bot posts an alert into that tenant's chosen private channel with:
-  - A clickable **`@mention`** (`<@userId>`) + **`@username`** + display name + numeric User ID
-  - **Admin status** (`Server Owner (Admin)`, `Admin`, or `Not an admin (Regular member)`) plus any roles present on join
-  - **Source server name & ID**, server member count, account age, and join timestamp
-- **24-Hour Activity Chart & Searchable Join Logs:**
-  Your dashboard shows live bot status, an hourly join activity chart, search/filter chips (`All joins`, `Admins only`, `Non-admins`, `Delivery errors`), and a 1-click **Send test alert** button.
+- Provides a web dashboard with Discord OAuth sign-in.
+- Stores isolated monitoring workspaces and destination settings in Supabase.
+- Tracks member-join events for monitored servers.
+- Sends join notifications to configured channels or backup recipients.
+- Shows recent join activity and searchable event history.
+- Provides health and readiness endpoints for deployment monitoring.
 
-> **Discord rule about "Group Chats" (GCs):** Discord blocks bots from joining private Group DMs. Create a **private text channel** inside your destination server that only you/your admins can see, and pick that channel in the dashboard.
+## Current package status
 
----
+The repository currently pins `discord.js-selfbot-v13@3.7.1`. The upstream project is archived and the npm package is deprecated. The newer `@lng2004/discord.js-selfbot-v13@3.7.2` is not a verified maintained continuation; its own package notice says the project is archived and warns that differently named distributions are not associated with the original library.
 
-## 2. Step-by-Step Setup (Non-Developer Friendly)
+For that reason, this repository does **not** automatically replace 3.7.1 with 3.7.2. A version-number increase alone is not a trustworthy dependency upgrade. Review package provenance and migrate to the supported Discord bot API before production use.
 
-### Step A: Set up your Discord App
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and create (or open) your application.
-2. On **General Information**, copy the **Application ID** (`DISCORD_APPLICATION_ID`).
-3. Open **OAuth2**:
-   - Copy (or reset) the **Client Secret** (`DISCORD_CLIENT_SECRET`).
-   - Under **Redirects**, add your website callback URL:
-     - Local testing: `http://localhost:3000/auth/callback`
-     - Railway / live site: `https://your-site.up.railway.app/auth/callback`
-   - Click **Save Changes**.
-4. Open **Bot**:
-   - Copy (or reset) your **Bot Token** (`DISCORD_BOT_TOKEN`).
-   - Under **Privileged Gateway Intents**, turn **ON** **Server Members Intent** and save.
+## Requirements
 
-### Step B: Set up your Supabase Database
-1. Open your project in [Supabase](https://supabase.com/).
-2. Go to **SQL Editor > New query** and run these 4 migration files **in order**:
-   1. `supabase/migrations/20260904000000_create_discord_member_events.sql`
-   2. `supabase/migrations/20261207000000_add_routes_and_admin_status.sql`
-   3. `supabase/migrations/20261207000001_global_destination_and_monitored_servers.sql`
-   4. `supabase/migrations/20261208000000_multi_tenant_control_centre.sql`
-3. Go to **Project Settings > API** and copy **Project URL** (`SUPABASE_URL`) and the **`service_role`** key (`SUPABASE_SERVICE_ROLE_KEY`).
+- Node.js 20 or newer.
+- A Supabase project and the required SQL migrations.
+- A Discord application configured for OAuth2 sign-in.
+- A deployment environment that can keep the service running.
+- Environment variables configured by the instance operator.
 
-### Step C: Configure `.env` & Start Locally
-1. Install [Node.js 20 or newer](https://nodejs.org/) and install packages:
-   ```bash
-   npm install
-   ```
-2. Copy `.env.example` to `.env`:
-   - Windows PowerShell: `Copy-Item .env.example .env`
-   - Mac/Linux: `cp .env.example .env`
-3. Fill in at minimum:
-   - `DISCORD_APPLICATION_ID`
-   - `DISCORD_CLIENT_SECRET`
-   - `DISCORD_BOT_TOKEN`
-   - `SUPABASE_URL`
-   - `SUPABASE_SERVICE_ROLE_KEY`
-   - `SESSION_SECRET` (any long random text, 32+ characters, so logins survive restarts)
-   - `PUBLIC_BASE_URL` (e.g. `http://localhost:3000` locally or `https://your-app.up.railway.app` in production)
-4. Start the bot + website together:
-   ```bash
-   npm start
-   ```
-5. Open `http://localhost:3000` in your browser and click **Continue with Discord**.
+## Configuration
 
----
+Copy `.env.example` to `.env` for local development and fill the required values:
 
-## 3. Using the Web Control Centre
+- `DISCORD_USER_TOKEN` — currently used by the self-bot runtime. Treat it as a full-account credential. Never paste it into the web dashboard, commit it, or share it.
+- `DISCORD_APPLICATION_ID` and `DISCORD_CLIENT_SECRET` — Discord OAuth2 application credentials for dashboard sign-in.
+- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` — server-side Supabase credentials. Keep the service-role key private.
+- `SESSION_SECRET` — a long random secret for persistent signed sessions.
+- `PUBLIC_BASE_URL` — the public URL of the deployed service.
+- `PORT` — web server port; defaults to `3000`.
 
-1. **Overview tab:**
-   - Choose your **Destination Server** and **Private Admin Channel** (plus an optional backup **Admin DM User ID**) and click **Save destination**.
-   - Make sure the bot's role has **View Channel**, **Send Messages**, and **Embed Links** inside that private channel.
-   - Click **Send test alert** to verify delivery right away.
-2. **Servers tab (up to 40 per user):**
-   - Click **Monitor server** on any server you are in where the bot is already installed, OR click **Add bot** next to any of your other Discord servers.
-   - Adding the bot from the website automatically redirects you back and adds that server to your active list (up to 40).
-3. **Join Logs tab:**
-   - Search by username, display name, Discord ID, or server name, and filter by `All joins`, `Admins only`, `Non-admins`, or `Delivery errors`.
-4. **Settings tab:**
-   - Toggle **Ignore other bots joining** or **Also monitor destination server**, and manage your backup Admin DM User ID.
+The runtime currently also accepts `DISCORD_BOT_TOKEN` as a fallback environment variable, but that does not make the self-bot client a supported bot client. Do not assume a bot token can replace the user token.
 
----
+## Database setup
 
-## 4. Deploying Both Bot & Website Together on Railway
+Run the SQL migration files in `supabase/migrations/` in chronological order in the Supabase SQL Editor. Keep the Supabase service-role key on the server only.
 
-Because the web dashboard and Discord Gateway bot run inside the same Node.js server, you only need **one** Railway deployment:
+## Run locally
 
-1. Push this repository to GitHub.
-2. Create a Railway service from your GitHub repo (`Dockerfile` starts `npm start` automatically).
-3. Add your `.env` variables in Railway **Variables** (and generate a public domain under **Settings > Networking**; Railway's `RAILWAY_PUBLIC_DOMAIN` is detected automatically if `PUBLIC_BASE_URL` is omitted).
-4. Add `https://<your-railway-domain>/auth/callback` to **Discord Developer Portal > OAuth2 > Redirects**.
-5. Set Railway's health check path to `/health`.
+```bash
+npm install
+npm run check
+npm start
+```
 
----
+Open `http://localhost:3000` after the service starts.
 
-## 5. Checks & Commands
+## Deploy on Railway
 
-- `npm run check` — runs syntax checks across all JavaScript files and executes the full unit test suite.
-- `npm run invite` — prints a standalone bot invite URL (with `bot` and `applications.commands` scopes).
-- `npm run dev` — starts the bot + web server in watch mode for local development.
+1. Create a Railway project and deploy this GitHub repository.
+2. Configure the required environment variables in Railway's Variables panel.
+3. Generate a public domain under the service's Networking settings.
+4. Set `PUBLIC_BASE_URL` to that HTTPS domain.
+5. Add `https://YOUR-DOMAIN/auth/callback` to the Discord application's OAuth2 Redirects.
+6. Set the Railway health-check path to `/health`.
+
+The Dockerfile installs dependencies from `package.json`. A committed lockfile should be added before relying on fully reproducible production builds.
+
+## Using the web Control Centre
+
+See [USER_GUIDE.md](./USER_GUIDE.md) for the non-developer dashboard walkthrough. That guide covers using an already deployed instance; it does not ask dashboard users to handle server secrets.
+
+## Developer commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm start` | Start the web server and Discord client |
+| `npm run dev` | Start with Node watch mode |
+| `npm test` | Run the test suite |
+| `npm run check` | Run JavaScript syntax checks and tests |
+| `npm run invite` | Generate the configured Discord application invite URL |
+
+## Known limitations
+
+- The self-bot dependency is archived/deprecated and is not a safe long-term foundation.
+- The current OAuth/bot-invite wording and self-bot runtime need a coherent supported-bot migration.
+- The repository currently has no `package-lock.json`, so dependency installation is not fully reproducible.
+- A successful syntax check does not prove Discord Gateway, OAuth, Supabase, or deployment behaviour.
