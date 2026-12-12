@@ -171,7 +171,7 @@ export function dashboardClientScript() {
     var pill = $('#topStatus');
     var pillText = $('#topStatusText');
     if (pill) pill.setAttribute('data-state', botReady ? 'online' : 'offline');
-    if (pillText) pillText.textContent = botReady ? 'Bot Online' : 'Connecting';
+    if (pillText) pillText.textContent = botReady ? 'Self-Bot Online' : 'Connecting';
 
     var roBot = $('#roBot');
     var roBotBox = $('#roBotBox');
@@ -394,7 +394,7 @@ export function dashboardClientScript() {
         var link = el('a', {
           class: 'btn btn-quiet btn-sm',
           href: '/auth/bot-invite?guild_id=' + encodeURIComponent(s.id)
-        }, el('span', { class: 'btn-label', text: 'Add bot' }));
+        }, el('span', { class: 'btn-label', text: 'Join / Add' }));
         inviteHost.appendChild(el('li', { class: 'server-row' },
           el('div', { class: 'server-meta' },
             makeServerAvatar(s),
