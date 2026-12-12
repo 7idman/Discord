@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { ChannelType } from "discord.js";
 import { notifyAdmin } from "./discordNotification.js";
 import { resolveRequestBaseUrl } from "./webAuth.js";
 import {
@@ -121,12 +120,13 @@ export function buildHourlyBuckets(events, now = new Date()) {
 }
 
 function describeChannelType(channel) {
-  switch (channel?.type) {
-    case ChannelType.GuildAnnouncement:
+  const type = String(channel?.type ?? "");
+  switch (type) {
+    case "GUILD_NEWS":
       return "Announcement";
-    case ChannelType.PublicThread:
+    case "GUILD_PUBLIC_THREAD":
       return "Public thread";
-    case ChannelType.PrivateThread:
+    case "GUILD_PRIVATE_THREAD":
       return "Private thread";
     default:
       return "Text channel";
@@ -170,6 +170,7 @@ export function startHealthServer({
   routeStore = null,
   database = null,
   webAuth = null,
+  memberMonitor = null,
 }) {
   const server = createServer((request, response) => {
     void handleRequest(request, response).catch((error) => {
@@ -450,6 +451,10 @@ export function startHealthServer({
           guildId: addedGuildId,
           guildName,
         });
+
+        if (liveGuild) {
+          memberMonitor?.subscribeGuild?.(liveGuild);
+        }
 
         let notice = `Bot added to ${guildName}.`;
         if (addResult.status === "added") {
@@ -751,6 +756,8 @@ export function startHealthServer({
         });
         return;
       }
+
+      memberMonitor?.subscribeGuild?.(liveGuild);
 
       sendJson(response, 200, result);
       return;
