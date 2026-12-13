@@ -1,8 +1,8 @@
 {
-  "name": "discord-join-admin-notifier",
-  "version": "1.0.0",
+  "name": "joinwatch",
+  "version": "2.1.0",
   "private": true,
-  "description": "Discord join-monitoring dashboard prototype; supported multi-tenant bot architecture is documented separately.",
+  "description": "JoinWatch — multi-tenant Discord join-monitoring Control Centre with optional self-bot runtime. Isolated workspaces for many users.",
   "type": "module",
   "main": "src/index.js",
   "engines": {
@@ -12,11 +12,9 @@
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
     "check": "node scripts/check-syntax.js && node --test",
-    "test": "node --test",
-    "invite": "node scripts/create-invite-url.js"
+    "test": "node --test"
   },
   "dependencies": {
-    "@supabase/supabase-js": "2.57.4",
     "discord.js-selfbot-v13": "3.7.1",
     "dotenv": "17.2.2"
   }
