@@ -25,13 +25,15 @@ Users never share tokens or data with each other.
 
 There is **no** shared global token in `.env`. Each logged-in user brings their own.
 
-### Saving your user token
+### “Settings form” note
+
+Saving the token is done with the API:
 
 `POST /api/me/token` with body `{ "token": "your_token_here" }`
 
 Clearing it: `{ "clear": true }`.
 
-The API never returns the full token again—only whether one is saved (`hasToken`) and the last 4 characters (`tokenLast4`).
+The backend is ready. You can call that from the browser (e.g. Settings page) or any HTTP client while logged in. The API never returns the full token again—only whether one is saved (`hasToken`) and the last 4 characters (`tokenLast4`).
 
 ---
 
@@ -47,7 +49,7 @@ You need the **service role** key on the server only (never in the browser).
 
 ### 2. Discord application (website login)
 
-1. Create an application in the Discord Developer Portal.
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Under **OAuth2 → Redirects**, add:
 
    - Local: `http://localhost:3000/auth/callback`
