@@ -1,52 +1,75 @@
-# JoinWatch
+# JoinWatch (multi-tenant)
 
-**Multi-tenant Discord join-monitoring Control Centre** with optional self-bot runtime.
-
-Every user gets an isolated workspace: private destination channel, up to 40 monitored source servers, searchable join history, and test alerts.
+Each user signs in with **Discord OAuth**, pastes **their own Discord user token** in the Control Centre, and gets an **isolated self-bot client** plus private destination, servers, and join history.
 
 ## Architecture
 
-- **Web Control Centre** — always multi-tenant. Sign in, manage servers/destination/settings, view logs. Demo mode works with zero secrets.
-- **Self-bot runtime** (optional) — when `DISCORD_USER_TOKEN` is set, a single `discord.js-selfbot-v13` client connects. Member joins are **fanned out** to every tenant that monitors that guild, and alerts are delivered into each tenant’s own destination channel.
-- One process, many tenants. Isolation is enforced at the store layer.
+| Piece | Role |
+|--------|------|
+| Discord OAuth | Website login only (`identify` + `guilds`) |
+| Supabase | Per-user workspace, monitored servers, events, **raw user token** |
+| Client manager | One `discord.js-selfbot-v13` Client **per user** who saved a token |
+| Isolation | Client A never writes to tenant B |
 
-> Self-bots automate a user account. Discord does not support this and accounts can be actioned. Prefer migrating to a proper bot application for production.
+> Self-bots automate a user account and violate Discord ToS. Accounts can be actioned. Prefer official bots for production.
 
-## Branch: `feat/multi-tenant-live`
+## Required setup
 
-This branch adds:
+### 1. Supabase
+Run all SQL files in `supabase/migrations/` **in order**, including:
 
-- `src/memoryStore.js` — in-memory multi-tenant store with seeded demo users (Alice, Bob, Carol)
-- Updated `src/index.js` — optional self-bot + join event fan-out to matching tenants
-- Updated `src/config.js` — `demoMode` when token/Supabase are absent
-- Updated `src/webAuth.js` — demo session support (`/auth/demo`)
-- `package.json` / README aligned with the multi-tenant + optional self-bot model
+`20261214000000_per_user_discord_token.sql`
 
-**Note:** The full multi-tenant adaptations to `src/healthServer.js` (demo login routes, `/api/me` shape, guild stubs, etc.) were developed in the sandbox session. If the dashboard APIs need the complete live wiring, continue from the sandbox changes or ask for the healthServer patch on this branch.
+(adds `discord_user_token`, `client_status`, etc. on `discord_tenants`)
 
-## Quick start (demo / multi-tenant web)
+### 2. Discord application
+In the Discord Developer Portal create an application and add OAuth2 redirect:
+
+`https://YOUR-DOMAIN/auth/callback`
+
+(or `http://localhost:3000/auth/callback` for local)
+
+### 3. Environment
+
+```env
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=eyJ...
+DISCORD_APPLICATION_ID=123456789012345678
+DISCORD_CLIENT_SECRET=...
+SESSION_SECRET=long-random-string-at-least-16-chars
+PUBLIC_BASE_URL=https://YOUR-DOMAIN
+PORT=3000
+```
+
+There is **no** global `DISCORD_USER_TOKEN`. Each user pastes their own token after login.
+
+### 4. Run
 
 ```bash
 npm install
 npm start
 ```
 
-Open the site → `/auth/demo` → pick Alice, Bob, or Carol.
+## User flow
 
-## Enable the self-bot path
+1. Open the site → **Continue with Discord** → OAuth sign-in.
+2. Save your Discord **user token** via `POST /api/me/token` (add a field in Settings UI or call the API).
+3. Token is stored in Supabase on your tenant row; the server starts **your** client only.
+4. Add monitored servers and a destination channel.
+5. Joins seen by **your** account are logged only to **your** workspace and can notify **your** channel.
 
-```env
-DISCORD_USER_TOKEN=your_user_token
-SESSION_SECRET=long-random-string
-PORT=3000
-```
+## API (session cookie after OAuth)
 
-Restart. On ready the log shows `Self-bot ready as … Multi-tenant routing active.`
+- `GET /api/me` — profile, tenant, `hasToken`, `tokenLast4`, client status (never full token)
+- `POST /api/me/token` — `{ "token": "..." }` or `{ "clear": true }`
+- `GET/POST /api/me/servers`, `DELETE /api/me/servers/:id`
+- `GET /api/me/guilds` — servers from OAuth guilds scope
+- `POST /api/me/destination`, `POST /api/me/settings`
+- `GET /api/me/events`, `POST /api/me/test`
+- `GET /health`, `GET /ready`
 
-## Demo workspaces
+## Security notes
 
-| User  | Servers                         | Destination      |
-|-------|---------------------------------|------------------|
-| Alice | Gaming Lounge, Dev Community…   | Alice Admin HQ   |
-| Bob   | Support Desk, Partner Network   | Bob Ops          |
-| Carol | (empty)                         | —                |
+- Tokens are stored **raw** in Supabase as requested; only the **service role** key should read them.
+- The browser only ever sees `hasToken` / `tokenLast4`.
+- Protect `SUPABASE_SERVICE_ROLE_KEY` and `SESSION_SECRET` like production secrets.
