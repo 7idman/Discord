@@ -270,6 +270,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
   function createSessionCookie(sessionData, request) {
     const secure = isHttpsRequest(request, config?.publicBaseUrl);
     const names = cookieNames(secure);
+    const now = Date.now();
     const payload = {
       sid: randomBytes(12).toString("hex"),
       userId: sessionData.userId,
@@ -277,7 +278,8 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
       globalName: sessionData.globalName ?? null,
       avatarUrl: sessionData.avatarUrl ?? null,
       accessToken: sessionData.accessToken,
-      exp: Date.now() + SESSION_TTL_MS,
+      iat: now,
+      exp: now + SESSION_TTL_MS,
     };
     const sealed = sealPayload(payload, key);
     return {

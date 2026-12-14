@@ -251,6 +251,12 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .tbl caption{text-align:left;font-size:12.5px;color:var(--ink-3);padding-bottom:8px}
 .tbl thead{position:sticky;inset-block-start:0;z-index:2;background:var(--card)}
 .tbl th{font-size:11px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);text-align:left;padding:10px 12px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.tbl th:has(>button){padding:0}
+.tbl th button{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;min-height:36px;padding:10px 12px;border:0;background:transparent;font:inherit;text-transform:inherit;letter-spacing:inherit;color:inherit;text-align:left;cursor:pointer}
+.tbl th button:focus-visible{outline:2px solid var(--ev);outline-offset:-2px;border-radius:var(--r1)}
+.sort-ind::after{content:"↕";opacity:.4;font-size:11px}
+th[aria-sort="ascending"] .sort-ind::after{content:"↑";opacity:1;color:var(--ev)}
+th[aria-sort="descending"] .sort-ind::after{content:"↓";opacity:1;color:var(--ev)}
 .tbl td,.tbl tbody th{padding:12px;border-bottom:1px solid var(--line);vertical-align:middle;font-weight:400;text-align:left}
 .tbl tbody th{font-weight:500;position:sticky;inset-inline-start:0;background:var(--card);z-index:1}
 .tbl tr:last-child td,.tbl tr:last-child th{border-bottom:0}

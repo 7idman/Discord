@@ -1,9 +1,19 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import {
+  buildAdminOverview,
+  inspectTenantDiagnostics,
+  isAdminUser,
+  runSystemDiagnostics,
+} from "./adminDiagnostics.js";
 import { notifyAdmin } from "./discordNotification.js";
 import { buildMemberJoinRecord } from "./memberEvent.js";
 import { normalizeDiscordToken } from "./tenantStore.js";
 import { resolveRequestBaseUrl } from "./webAuth.js";
+import {
+  renderAdminForbiddenPage,
+  renderAdminPage,
+} from "./web/adminPages.js";
 import {
   renderDashboardPage,
   renderGuidePage,
@@ -11,6 +21,8 @@ import {
 } from "./web/pages.js";
 
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+const ACTIVE_SESSION_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function sendJson(response, statusCode, body, extraHeaders = {}) {
   const payload = JSON.stringify(body);
@@ -221,26 +233,157 @@ export function startHealthServer({
   store = null,
   webAuth = null,
   clientManager = null,
+  activeSessionTtlMs = ACTIVE_SESSION_TTL_MS,
 }) {
+  const httpMetrics = {
+    startedAt: new Date().toISOString(),
+    totalRequests: 0,
+    apiErrors4xx: 0,
+    apiErrors5xx: 0,
+  };
+  const recentServerErrors = [];
+  const activeSessions = new Map();
+  const revokedUsers = new Map();
+  const revokedSids = new Map();
+
+  function recordServerError(scope, error) {
+    recentServerErrors.unshift({
+      at: new Date().toISOString(),
+      scope,
+      message: errorMessage(error),
+    });
+    if (recentServerErrors.length > 25) recentServerErrors.length = 25;
+  }
+
+  function pruneActiveSessions(now = Date.now()) {
+    for (const [userId, entry] of activeSessions.entries()) {
+      if (now - entry.lastSeenMs > activeSessionTtlMs || entry.sids.size === 0) {
+        activeSessions.delete(userId);
+      }
+    }
+    for (const [sid, ts] of revokedSids.entries()) {
+      if (now - ts > DEFAULT_SESSION_TTL_MS) revokedSids.delete(sid);
+    }
+    for (const [uid, ts] of revokedUsers.entries()) {
+      if (now - ts > DEFAULT_SESSION_TTL_MS) revokedUsers.delete(uid);
+    }
+  }
+
+  function isSessionRevoked(session) {
+    if (!session?.userId) return false;
+    if (session.sid && revokedSids.has(session.sid)) return true;
+    const revokedAt = revokedUsers.get(session.userId);
+    if (!revokedAt) return false;
+    const issuedAt =
+      typeof session.iat === "number"
+        ? session.iat
+        : typeof session.exp === "number"
+          ? session.exp - DEFAULT_SESSION_TTL_MS
+          : 0;
+    return issuedAt <= revokedAt;
+  }
+
+  function touchActiveSession(session, pathname) {
+    if (!session?.userId) return;
+    const now = Date.now();
+    pruneActiveSessions(now);
+    const sid = session.sid || "session";
+    const existing = activeSessions.get(session.userId);
+    if (existing) {
+      existing.username = session.username || existing.username;
+      existing.globalName = session.globalName ?? existing.globalName;
+      existing.avatarUrl = session.avatarUrl ?? existing.avatarUrl;
+      existing.sids.add(sid);
+      existing.lastSeenMs = now;
+      existing.lastSeenAt = new Date(now).toISOString();
+      existing.lastPath = pathname;
+      return;
+    }
+    activeSessions.set(session.userId, {
+      userId: session.userId,
+      username: session.username || "unknown",
+      globalName: session.globalName ?? null,
+      avatarUrl: session.avatarUrl ?? null,
+      sids: new Set([sid]),
+      firstSeenAt: new Date(now).toISOString(),
+      lastSeenMs: now,
+      lastSeenAt: new Date(now).toISOString(),
+      lastPath: pathname,
+    });
+  }
+
+  function revokeUserSessions(userId) {
+    revokedUsers.set(userId, Date.now());
+    activeSessions.delete(userId);
+  }
+
+  function getActiveUsersSnapshot() {
+    pruneActiveSessions();
+    return [...activeSessions.values()]
+      .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
+      .map((entry) => ({
+        userId: entry.userId,
+        username: entry.username,
+        globalName: entry.globalName,
+        avatarUrl: entry.avatarUrl,
+        sessionCount: entry.sids.size,
+        firstSeenAt: entry.firstSeenAt,
+        lastSeenAt: entry.lastSeenAt,
+        lastPath: entry.lastPath,
+      }));
+  }
+
+  function readValidSession(request) {
+    const rawSession = webAuth?.readSession?.(request);
+    if (!rawSession?.userId) return { session: null, revoked: false };
+    if (isSessionRevoked(rawSession)) return { session: null, revoked: true };
+    return { session: rawSession, revoked: false };
+  }
+
   const server = createServer((request, response) => {
+    httpMetrics.totalRequests += 1;
+    response.on("finish", () => {
+      if (String(request.url || "").startsWith("/api/")) {
+        if (response.statusCode >= 500) httpMetrics.apiErrors5xx += 1;
+        else if (response.statusCode >= 400) httpMetrics.apiErrors4xx += 1;
+      }
+    });
     void handleRequest(request, response).catch((error) => {
       console.error("Request error:", error);
+      recordServerError(request.url || "HTTP", error);
       if (!response.headersSent) {
         sendJson(response, 500, { error: "Internal server error" });
       }
     });
   });
 
-  async function requireAuthenticatedSession(request, response) {
+  async function requireAdminSession(request, response, pathname = "/api/admin") {
+    const auth = await requireAuthenticatedSession(request, response, pathname);
+    if (!auth) return null;
+    if (!isAdminUser(auth.session, config)) {
+      sendJson(response, 403, { error: "Admin access required." });
+      return null;
+    }
+    return auth;
+  }
+
+  async function requireAuthenticatedSession(request, response, pathname = "/api") {
     if (!webAuth || !store) {
       sendJson(response, 503, { error: "Web workspace is not enabled." });
       return null;
     }
-    const session = webAuth.readSession(request);
+    const { session, revoked } = readValidSession(request);
     if (!session?.userId) {
-      sendJson(response, 401, { error: "Unauthorized" });
+      const clearHeaders = revoked ? webAuth.clearSessionCookies(request) : [];
+      sendJson(
+        response,
+        401,
+        { error: revoked ? "Session disconnected by administrator." : "Unauthorized" },
+        clearHeaders.length ? { "Set-Cookie": clearHeaders } : {},
+      );
       return null;
     }
+    touchActiveSession(session, pathname);
     let tenant = await store.getTenant(session.userId);
     if (!tenant) {
       tenant = await store.upsertTenantProfile({
@@ -303,7 +446,7 @@ export function startHealthServer({
       }
     }
 
-    const session = webAuth.readSession(request);
+    const { session, revoked: sessionRevoked } = readValidSession(request);
 
     if (pathname === "/" && method === "GET") {
       if (session?.userId) {
@@ -316,7 +459,16 @@ export function startHealthServer({
         authError: url.searchParams.get("error") || "",
         nonce,
       });
-      sendHtml(response, 200, html, nonce);
+      const clearHeaders = sessionRevoked
+        ? webAuth.clearSessionCookies(request)
+        : [];
+      sendHtml(
+        response,
+        200,
+        html,
+        nonce,
+        clearHeaders.length ? { "Set-Cookie": clearHeaders } : {},
+      );
       return;
     }
 
@@ -387,16 +539,18 @@ export function startHealthServer({
           globalName: profile.globalName,
           avatarUrl: profile.avatarUrl,
         });
-        const { cookieHeader } = webAuth.createSessionCookie(
-          {
-            userId: profile.userId,
-            username: profile.username,
-            globalName: profile.globalName,
-            avatarUrl: profile.avatarUrl,
-            accessToken: tokenData.access_token,
-          },
-          request,
-        );
+        const { session: createdSession, cookieHeader } =
+          webAuth.createSessionCookie(
+            {
+              userId: profile.userId,
+              username: profile.username,
+              globalName: profile.globalName,
+              avatarUrl: profile.avatarUrl,
+              accessToken: tokenData.access_token,
+            },
+            request,
+          );
+        touchActiveSession(createdSession, "/dashboard");
         redirect(response, "/dashboard", [
           cookieHeader,
           verified.clearStateCookieHeader,
@@ -414,6 +568,15 @@ export function startHealthServer({
       pathname === "/auth/logout" &&
       (method === "GET" || method === "POST")
     ) {
+      const rawSession = webAuth.readSession(request);
+      if (rawSession?.userId) {
+        if (rawSession.sid) revokedSids.set(rawSession.sid, Date.now());
+        const entry = activeSessions.get(rawSession.userId);
+        if (entry) {
+          entry.sids.delete(rawSession.sid || "session");
+          if (entry.sids.size === 0) activeSessions.delete(rawSession.userId);
+        }
+      }
       const cookies = webAuth.clearSessionCookies(request);
       redirect(response, "/", cookies, {
         "Clear-Site-Data": '"cookies", "storage", "cache"',
@@ -423,9 +586,20 @@ export function startHealthServer({
 
     if (pathname === "/dashboard" && method === "GET") {
       if (!session?.userId) {
-        redirect(response, "/");
+        const clearHeaders = sessionRevoked
+          ? webAuth.clearSessionCookies(request)
+          : [];
+        redirect(
+          response,
+          sessionRevoked
+            ? "/?error=" +
+                encodeURIComponent("Your session was disconnected by an administrator.")
+            : "/",
+          clearHeaders,
+        );
         return;
       }
+      touchActiveSession(session, pathname);
       let tenantRow = await store.getTenant(session.userId);
       if (!tenantRow) {
         tenantRow = await store.upsertTenantProfile({
@@ -459,14 +633,192 @@ export function startHealthServer({
       const html = renderDashboardPage({
         tenant,
         botOnline: effectiveClient.ready,
+        isAdmin: isAdminUser(session, config),
         nonce,
       });
       sendHtml(response, 200, html, nonce);
       return;
     }
 
+    if (pathname === "/admin" && method === "GET") {
+      if (!session?.userId) {
+        const clearHeaders = sessionRevoked
+          ? webAuth.clearSessionCookies(request)
+          : [];
+        redirect(response, "/", clearHeaders);
+        return;
+      }
+      touchActiveSession(session, pathname);
+      if (!isAdminUser(session, config)) {
+        const html = renderAdminForbiddenPage({
+          userId: session.userId,
+          nonce,
+        });
+        sendHtml(response, 403, html, nonce);
+        return;
+      }
+      const html = renderAdminPage({
+        identity: session,
+        supabaseReady: Boolean(state?.supabaseReady),
+        nonce,
+      });
+      sendHtml(response, 200, html, nonce);
+      return;
+    }
+
+    if (pathname.startsWith("/api/admin/")) {
+      const auth = await requireAdminSession(request, response, pathname);
+      if (!auth) return;
+
+      if (pathname === "/api/admin/overview" && method === "GET") {
+        const overview = await buildAdminOverview({
+          config,
+          state,
+          store,
+          webAuth,
+          clientManager,
+          httpMetrics,
+          recentServerErrors,
+          activeSessions: getActiveUsersSnapshot(),
+          currentAdminUserId: auth.session.userId,
+          buildHourlyBuckets,
+        });
+        sendJson(response, 200, overview);
+        return;
+      }
+
+      if (pathname === "/api/admin/diagnostics" && method === "POST") {
+        const report = await runSystemDiagnostics({
+          config,
+          state,
+          store,
+          webAuth,
+          clientManager,
+          httpMetrics,
+        });
+        sendJson(response, 200, report);
+        return;
+      }
+
+      const tenantDiagMatch =
+        /^\/api\/admin\/tenants\/(\d{17,20})\/diagnostics$/.exec(pathname);
+      if (tenantDiagMatch && method === "GET") {
+        const result = await inspectTenantDiagnostics({
+          tenantId: tenantDiagMatch[1],
+          store,
+          clientManager,
+        });
+        if (!result) {
+          sendJson(response, 404, { error: "Tenant not found." });
+          return;
+        }
+        sendJson(response, 200, result);
+        return;
+      }
+
+      const tenantReconnectMatch =
+        /^\/api\/admin\/tenants\/(\d{17,20})\/reconnect$/.exec(pathname);
+      if (tenantReconnectMatch && method === "POST") {
+        const targetTenantId = tenantReconnectMatch[1];
+        const token = store.getTenantTokenForReconnect
+          ? await store.getTenantTokenForReconnect(targetTenantId)
+          : null;
+        if (!token) {
+          sendJson(response, 400, {
+            error: "Tenant does not have a saved Discord user token.",
+          });
+          return;
+        }
+        try {
+          if (clientManager?.startClient) {
+            await clientManager.startClient(targetTenantId, token);
+          }
+          const runtime = clientManager?.getStatus?.(targetTenantId);
+          sendJson(response, 200, {
+            ok: true,
+            clientStatus: runtime?.status || "connecting",
+            botOnline: Boolean(runtime?.ready),
+            botTag: runtime?.tag || null,
+          });
+        } catch (err) {
+          const msg = errorMessage(err);
+          recordServerError(`admin-reconnect:${targetTenantId}`, err);
+          sendJson(response, 200, {
+            ok: false,
+            clientStatus: "error",
+            clientError: msg,
+          });
+        }
+        return;
+      }
+
+      const tenantDisconnectMatch =
+        /^\/api\/admin\/tenants\/(\d{17,20})\/disconnect$/.exec(pathname);
+      if (tenantDisconnectMatch && method === "POST") {
+        const targetTenantId = tenantDisconnectMatch[1];
+        await clientManager?.stopClient?.(targetTenantId);
+        await store
+          .setClientStatus?.(targetTenantId, "offline", "Disconnected by admin")
+          .catch(() => {});
+        sendJson(response, 200, {
+          ok: true,
+          clientStatus: "offline",
+        });
+        return;
+      }
+
+      const tenantKickMatch =
+        /^\/api\/admin\/tenants\/(\d{17,20})\/kick$/.exec(pathname);
+      if (tenantKickMatch && method === "POST") {
+        const targetTenantId = tenantKickMatch[1];
+        if (targetTenantId === auth.session.userId) {
+          sendJson(response, 400, {
+            error: "Cannot kick your own active admin session.",
+          });
+          return;
+        }
+        await clientManager?.stopClient?.(targetTenantId);
+        await store
+          .setClientStatus?.(targetTenantId, "offline", "Kicked by admin")
+          .catch(() => {});
+        revokeUserSessions(targetTenantId);
+        sendJson(response, 200, {
+          ok: true,
+          kicked: targetTenantId,
+          clientStatus: "offline",
+        });
+        return;
+      }
+
+      const tenantDeleteMatch = /^\/api\/admin\/tenants\/(\d{17,20})$/.exec(
+        pathname,
+      );
+      if (tenantDeleteMatch && method === "DELETE") {
+        const targetTenantId = tenantDeleteMatch[1];
+        if (targetTenantId === auth.session.userId) {
+          sendJson(response, 400, {
+            error: "Cannot remove your own currently signed-in admin account.",
+          });
+          return;
+        }
+        await clientManager?.stopClient?.(targetTenantId);
+        revokeUserSessions(targetTenantId);
+        if (typeof store.deleteTenant === "function") {
+          await store.deleteTenant(targetTenantId);
+        }
+        sendJson(response, 200, {
+          ok: true,
+          removed: targetTenantId,
+        });
+        return;
+      }
+
+      sendJson(response, 404, { status: "not_found" });
+      return;
+    }
+
     if (pathname.startsWith("/api/")) {
-      const auth = await requireAuthenticatedSession(request, response);
+      const auth = await requireAuthenticatedSession(request, response, pathname);
       if (!auth) return;
       const tenantId = auth.session.userId;
 
@@ -485,6 +837,7 @@ export function startHealthServer({
             global_name: auth.session.globalName,
             avatar_url: auth.session.avatarUrl,
           },
+          isAdmin: isAdminUser(auth.session, config),
           tenant: {
             ...tenantRow,
             clientStatus: effectiveClient.status,

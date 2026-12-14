@@ -69,9 +69,10 @@ DISCORD_CLIENT_SECRET=...
 SESSION_SECRET=long-random-string-at-least-16-chars
 PUBLIC_BASE_URL=http://localhost:3000
 PORT=3000
+ADMIN_USER_IDS=123456789012345678
 ```
 
-Do **not** put a global `DISCORD_USER_TOKEN` in `.env` for multi-tenant use.
+Do **not** put a global `DISCORD_USER_TOKEN` in `.env` for multi-tenant use. Set `ADMIN_USER_IDS` (comma-separated Discord User IDs) to grant operator access to `/admin`.
 
 ### 4. Run
 
@@ -92,11 +93,20 @@ Open the site → sign in with Discord → save your user token via `POST /api/m
 | POST | `/api/me/token` | `{ "token": "..." }` or `{ "clear": true }` |
 | GET/POST | `/api/me/servers` | List / add monitored servers |
 | DELETE | `/api/me/servers/:id` | Remove a server |
+| GET | `/api/me/guilds/:id/channels` | Sendable text channels from tenant's client |
 | GET | `/api/me/guilds` | Guilds from OAuth `guilds` scope |
 | POST | `/api/me/destination` | Private alert channel |
 | POST | `/api/me/settings` | Preferences |
 | GET | `/api/me/events` | Join history |
-| POST | `/api/me/test` | Write a test join into *your* history |
+| POST | `/api/me/test` | Send a live test alert & log it |
+| GET | `/admin` | Operator metrics & diagnostics console (`ADMIN_USER_IDS` only) |
+| GET | `/api/admin/overview` | Active connections, fleet metrics, process health, tenants, recent events |
+| POST | `/api/admin/diagnostics` | Live Supabase, config, and routing diagnostic probes |
+| GET | `/api/admin/tenants/:id/diagnostics` | Single-tenant destination & server reachability check |
+| POST | `/api/admin/tenants/:id/reconnect` | Reconnect a tenant's client using its saved DB token |
+| POST | `/api/admin/tenants/:id/disconnect` | Stop a tenant's runtime client |
+| POST | `/api/admin/tenants/:id/kick` | Disconnect a user's active web session and Discord client |
+| DELETE | `/api/admin/tenants/:id` | Permanently remove a tenant, token, servers, and events |
 | GET | `/health` / `/ready` | Ops checks |
 
 ---

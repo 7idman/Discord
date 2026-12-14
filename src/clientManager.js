@@ -124,6 +124,11 @@ export function createClientManager({
       joinedAt,
     });
     await store.appendEvent(tenantId, record);
+    entry.eventsProcessed += 1;
+    entry.lastEventAt = record.joined_at;
+    if (delivery.errors?.length > 0 && !delivery.adminChannelMessageSent && !delivery.adminDmSent) {
+      entry.deliveryFailures += 1;
+    }
 
     if (typeof onJoinRecorded === "function") {
       onJoinRecorded(tenantId, record);
@@ -199,6 +204,10 @@ export function createClientManager({
       message: null,
       tag: null,
       userId: null,
+      connectedAt: null,
+      lastEventAt: null,
+      eventsProcessed: 0,
+      deliveryFailures: 0,
       monitor: createMemberMonitor({ client }),
       deliveryQueue: createDeliveryQueue(),
       destroyed: false,
@@ -211,6 +220,7 @@ export function createClientManager({
       if (entry.destroyed) return;
       entry.tag = client.user?.tag || client.user?.username || "user";
       entry.userId = client.user?.id || null;
+      entry.connectedAt = new Date().toISOString();
       emitStatus(tenantId, "ready", `Connected as ${entry.tag}`);
       console.info(`[client:${tenantId}] ready as ${entry.tag}`);
 
@@ -342,15 +352,66 @@ export function createClientManager({
     };
   }
 
+  function readWsPing(client) {
+    const ping = client?.ws?.ping;
+    return typeof ping === "number" && Number.isFinite(ping) && ping >= 0
+      ? Math.round(ping)
+      : null;
+  }
+
+  function getDiagnostics(tenantId) {
+    const entry = clients.get(tenantId);
+    if (!entry) {
+      return {
+        status: "offline",
+        ready: false,
+        tag: null,
+        userId: null,
+        message: null,
+        wsPingMs: null,
+        guildCount: 0,
+        cachedGuildIds: [],
+        connectedAt: null,
+        lastEventAt: null,
+        eventsProcessed: 0,
+        deliveryFailures: 0,
+      };
+    }
+    const cache = entry.client?.guilds?.cache;
+    const cachedGuildIds =
+      cache && typeof cache.keys === "function" ? [...cache.keys()] : [];
+    return {
+      status: entry.status,
+      ready: entry.status === "ready",
+      tag: entry.tag || entry.client?.user?.tag || null,
+      userId: entry.userId || entry.client?.user?.id || null,
+      message: entry.message || null,
+      wsPingMs: readWsPing(entry.client),
+      guildCount: cachedGuildIds.length,
+      cachedGuildIds,
+      connectedAt: entry.connectedAt,
+      lastEventAt: entry.lastEventAt,
+      eventsProcessed: entry.eventsProcessed,
+      deliveryFailures: entry.deliveryFailures,
+    };
+  }
+
   function listStatuses() {
     const out = [];
     for (const [tenantId, entry] of clients) {
+      const guildCount = entry.client?.guilds?.cache?.size ?? 0;
       out.push({
         tenantId,
         status: entry.status,
         ready: entry.status === "ready",
         tag: entry.tag || entry.client?.user?.tag || null,
         userId: entry.userId || entry.client?.user?.id || null,
+        wsPingMs: readWsPing(entry.client),
+        guildCount,
+        connectedAt: entry.connectedAt,
+        lastEventAt: entry.lastEventAt,
+        eventsProcessed: entry.eventsProcessed,
+        deliveryFailures: entry.deliveryFailures,
       });
     }
     return out;
@@ -370,6 +431,7 @@ export function createClientManager({
     getClient,
     subscribeGuild,
     getStatus,
+    getDiagnostics,
     listStatuses,
     destroyAll,
   };

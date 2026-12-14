@@ -10,6 +10,26 @@ function optionalSnowflake(env, key, errors) {
   return value || null;
 }
 
+function parseAdminUserIds(env, errors) {
+  const rawList = env.ADMIN_USER_IDS?.trim() ?? "";
+  const single = optionalSnowflake(env, "ADMIN_USER_ID", errors);
+  const ids = new Set();
+
+  if (rawList) {
+    for (const part of rawList.split(/[\s,]+/).filter(Boolean)) {
+      if (!SNOWFLAKE_PATTERN.test(part)) {
+        errors.push(
+          `ADMIN_USER_IDS entries must be 17-20 digit Discord IDs (got "${part}").`,
+        );
+      } else {
+        ids.add(part);
+      }
+    }
+  }
+  if (single) ids.add(single);
+  return Object.freeze([...ids]);
+}
+
 function parseBoolean(value, fallback, key, errors) {
   if (value === undefined || value.trim() === "") return fallback;
   const normalized = value.trim().toLowerCase();
@@ -108,6 +128,7 @@ export function loadConfig(env = process.env) {
     ),
     ignoreBots: parseBoolean(env.IGNORE_BOTS, true, "IGNORE_BOTS", errors),
     port: parsePort(env.PORT, errors),
+    adminUserIds: parseAdminUserIds(env, errors),
   };
 
   if (errors.length > 0) {

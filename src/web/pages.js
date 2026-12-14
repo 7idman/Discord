@@ -125,6 +125,7 @@ export function renderGuidePage({ signedIn = false, nonce = "" } = {}) {
 export function renderDashboardPage({
   tenant,
   botOnline = false,
+  isAdmin = false,
   nonce = "",
 }) {
   const nav = [
@@ -460,7 +461,12 @@ export function renderDashboardPage({
   </section>
 </div>`;
 
+  const adminAction = isAdmin
+    ? `<a class="btn btn-quiet btn-sm" href="/admin">${icon("shield", "i-sm")}<span class="btn-label">Admin</span></a>`
+    : "";
+
   const topActions = `
+${adminAction}
 <a class="btn btn-quiet btn-sm" href="/guide">${icon("guide", "i-sm")}<span class="btn-label">Guide</span></a>
 <form method="POST" action="/auth/logout" style="display:inline">
   <button type="submit" class="btn btn-quiet btn-sm">${icon("logout", "i-sm")}<span class="btn-label">Sign out</span></button>

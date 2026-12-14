@@ -364,7 +364,8 @@ export function dashboardClientScript() {
     if (!guildSelect || !channelSelect || !state.servers || !state.me) return;
 
     var t = state.me.tenant;
-    var currentGuildId = guildSelect.value || t.destinationGuildId || '';
+    var currentGuildId = guildSelect.dataset.edited ? guildSelect.value : (t.destinationGuildId || '');
+    var currentChannelId = channelSelect.dataset.edited ? channelSelect.value : t.destinationChannelId;
     var candidates = state.servers.destinationCandidates || [];
 
     guildSelect.textContent = '';
@@ -387,7 +388,9 @@ export function dashboardClientScript() {
     }
 
     if (guildSelect.value) {
-      loadChannelsForGuild(guildSelect.value, t.destinationChannelId);
+      if (!channelSelect.dataset.edited) {
+        loadChannelsForGuild(guildSelect.value, currentChannelId);
+      }
     } else {
       channelSelect.textContent = '';
       channelSelect.appendChild(el('option', { value: '', text: 'Choose a destination server first' }));
@@ -694,8 +697,8 @@ export function dashboardClientScript() {
       });
     }
 
+    var tokenTouched = false;
     if (tokenInput) {
-      var tokenTouched = false;
       tokenInput.addEventListener('input', function () {
         tokenInput.setCustomValidity('');
         if (tokenTouched) {
@@ -736,6 +739,7 @@ export function dashboardClientScript() {
         api('/api/me/token', {
           body: { token: rawToken }
         }).then(function (res) {
+          tokenTouched = false;
           tokenInput.value = '';
           tokenInput.type = 'password';
           if (toggleTokenBtn) {
@@ -778,6 +782,7 @@ export function dashboardClientScript() {
           if (!yes) return;
           busy(clearTokenBtn, true, 'Clearing');
           api('/api/me/token', { body: { clear: true } }).then(function () {
+            tokenTouched = false;
             if (tokenInput) {
               tokenInput.value = '';
               tokenInput.setCustomValidity('');
@@ -795,9 +800,17 @@ export function dashboardClientScript() {
     }
 
     var guildSelect = $('#destGuildSelect');
+    var channelSelect = $('#destChannelSelect');
     if (guildSelect) {
       guildSelect.addEventListener('change', function () {
+        guildSelect.dataset.edited = '1';
+        if (channelSelect) delete channelSelect.dataset.edited;
         loadChannelsForGuild(guildSelect.value, null);
+      });
+    }
+    if (channelSelect) {
+      channelSelect.addEventListener('change', function () {
+        channelSelect.dataset.edited = '1';
       });
     }
 
@@ -833,6 +846,8 @@ export function dashboardClientScript() {
             adminDmUserId: dmVal || null
           }
         }).then(function () {
+          if (guildSelect) delete guildSelect.dataset.edited;
+          if (channelSelect) delete channelSelect.dataset.edited;
           if (dmInput) delete dmInput.dataset.edited;
           if (msg) { msg.textContent = 'Destination saved.'; msg.className = 'form-msg ok'; }
           toast('Destination channel saved.');
@@ -955,6 +970,16 @@ export function dashboardClientScript() {
   }).catch(function (err) {
     toast(err.message, 'error');
   });
+
+  setInterval(function () {
+    if (!doc.hidden) {
+      api('/api/me').then(function (me) {
+        state.me = me;
+        renderOverview();
+        renderTokenSection();
+      }).catch(function () {});
+    }
+  }, 45000);
 })();
 `;
 }

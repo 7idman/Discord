@@ -77,6 +77,15 @@ test("tenantStore verifies token columns, saves/clears per-user tokens without l
         response.end(JSON.stringify(isSingle ? merged : [merged]));
         return;
       }
+      if (request.method === "DELETE") {
+        rows.delete(tenantFilter);
+        for (const key of [...servers.keys()]) {
+          if (key.startsWith(`${tenantFilter}:`)) servers.delete(key);
+        }
+        response.writeHead(204);
+        response.end();
+        return;
+      }
     }
 
     if (url.pathname === "/rest/v1/discord_tenant_servers") {
@@ -105,6 +114,15 @@ test("tenantStore verifies token columns, saves/clears per-user tokens without l
         events.unshift(body);
         response.writeHead(201, { "Content-Type": "application/json" });
         response.end(JSON.stringify(isSingle ? body : [body]));
+        return;
+      }
+      if (request.method === "DELETE") {
+        const tenantFilter = url.searchParams.get("tenant_id")?.replace(/^eq\./, "");
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          if (events[i].tenant_id === tenantFilter) events.splice(i, 1);
+        }
+        response.writeHead(204);
+        response.end();
         return;
       }
     }
@@ -170,4 +188,9 @@ test("tenantStore verifies token columns, saves/clears per-user tokens without l
   assert.equal(cleared.tokenLast4, null);
   assert.equal(cleared.clientStatus, "offline");
   assert.equal((await store.listTenantsWithTokens()).length, 0);
+
+  const deleted = await store.deleteTenant("444444444444444444");
+  assert.deepEqual(deleted, { deleted: true, tenantId: "444444444444444444" });
+  assert.equal(await store.getTenant("444444444444444444"), null);
+  assert.equal((await store.listRecentEventsForAdmin()).length, 0);
 });

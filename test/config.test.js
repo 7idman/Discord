@@ -13,6 +13,8 @@ const validEnv = {
   MONITOR_DESTINATION_SERVER: "false",
   IGNORE_BOTS: "true",
   PORT: "3000",
+  ADMIN_USER_IDS: "444444444444444444, 555555555555555555",
+  ADMIN_USER_ID: "555555555555555555",
 };
 
 test("loads and normalizes a valid configuration", () => {
@@ -28,7 +30,12 @@ test("loads and normalizes a valid configuration", () => {
   assert.equal(config.monitorDestinationServer, false);
   assert.equal(config.ignoreBots, true);
   assert.equal(config.port, 3000);
+  assert.deepEqual(config.adminUserIds, [
+    "444444444444444444",
+    "555555555555555555",
+  ]);
   assert.equal(Object.isFrozen(config), true);
+  assert.equal(Object.isFrozen(config.adminUserIds), true);
 });
 
 test("derives publicBaseUrl from RAILWAY_PUBLIC_DOMAIN and defaults optional fields", () => {

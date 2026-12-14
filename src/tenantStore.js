@@ -141,6 +141,25 @@ export function createTenantStore(config, { client: injectedClient = null } = {}
       return data ?? [];
     },
 
+    async listTenantsForAdmin() {
+      const { data, error } = await client
+        .from("discord_tenants")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw databaseError("list tenants for admin", error);
+      return (data ?? []).map(toCamelTenant);
+    },
+
+    async getTenantTokenForReconnect(tenantId) {
+      const { data, error } = await client
+        .from("discord_tenants")
+        .select("tenant_id, discord_user_token")
+        .eq("tenant_id", tenantId)
+        .maybeSingle();
+      if (error) throw databaseError("get tenant token for reconnect", error);
+      return data?.discord_user_token ?? null;
+    },
+
     async upsertTenantProfile({ tenantId, username, globalName, avatarUrl }) {
       const payload = {
         tenant_id: tenantId,
@@ -282,6 +301,20 @@ export function createTenantStore(config, { client: injectedClient = null } = {}
       }));
     },
 
+    async listAllServersForAdmin() {
+      const { data, error } = await client
+        .from("discord_tenant_servers")
+        .select("*")
+        .order("added_at", { ascending: true });
+      if (error) throw databaseError("list all servers for admin", error);
+      return (data ?? []).map((row) => ({
+        tenantId: row.tenant_id,
+        guildId: row.guild_id,
+        guildName: row.guild_name,
+        addedAt: row.added_at,
+      }));
+    },
+
     async addServer(tenantId, { guildId, guildName }) {
       await ensureRowExists(tenantId);
       const tenant = await this.getTenant(tenantId);
@@ -338,6 +371,37 @@ export function createTenantStore(config, { client: injectedClient = null } = {}
         );
       }
       return rows;
+    },
+
+    async listRecentEventsForAdmin({ limit = 200 } = {}) {
+      const { data, error } = await client
+        .from("discord_member_events")
+        .select("*")
+        .order("joined_at", { ascending: false })
+        .limit(limit);
+      if (error) throw databaseError("list recent events for admin", error);
+      return data ?? [];
+    },
+
+    async deleteTenant(tenantId) {
+      const { error: tenantErr } = await client
+        .from("discord_tenants")
+        .delete()
+        .eq("tenant_id", tenantId);
+      if (tenantErr) throw databaseError("delete tenant", tenantErr);
+
+      const { error: eventsErr } = await client
+        .from("discord_member_events")
+        .delete()
+        .eq("tenant_id", tenantId);
+      if (eventsErr) {
+        console.warn(
+          `[tenantStore] could not delete member events for ${tenantId}:`,
+          eventsErr.message || eventsErr,
+        );
+      }
+
+      return { deleted: true, tenantId };
     },
 
     async appendEvent(tenantId, event) {
