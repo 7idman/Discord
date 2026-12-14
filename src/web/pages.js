@@ -34,8 +34,8 @@ ${errBanner}
     <h3>How it works in 3 quick steps</h3>
     <ol class="steps">
       <li><span>Sign in with your Discord account so your workspace stays completely separate from other users.</span></li>
-      <li><span>Add the bot to your private admin server and pick your private admin channel as the destination.</span></li>
-      <li><span>Add or select up to <strong>40 source servers</strong>—every join sends a clickable <code>@mention</code> and shows if they are an Admin or regular member.</span></li>
+      <li><span>Save your Discord user token in <strong>Settings</strong> to connect your own isolated monitoring client.</span></li>
+      <li><span>Pick your private destination channel and up to <strong>40 source servers</strong>—every join sends a clickable <code>@mention</code> and shows Admin status.</span></li>
     </ol>
   </div>
 </div>`;
@@ -45,7 +45,7 @@ ${errBanner}
   return authShell({
     title: "JoinWatch | Multi-Tenant Discord Join Notifier",
     heading: "Sign in to your Control Centre",
-    lead: "Connect your own Discord servers, choose your private admin channel, and track every member join in one isolated workspace.",
+    lead: "Connect your own Discord account token, choose your private admin channel, and track every member join in one isolated workspace.",
     formHtml,
     footerHtml,
     nonce,
@@ -80,23 +80,37 @@ export function renderGuidePage({ signedIn = false, nonce = "" } = {}) {
     ${topBack}
   </div>
 
-  <section class="panel stack">
-    <h3>1. Why a private server channel instead of a Discord Group DM?</h3>
-    <p class="note">Discord strictly blocks all bots from joining private Group DMs (multi-person chats outside of a server). Creating a <strong>private text channel</strong> inside your own server (visible only to you and your admins) gives you the exact same private admin group chat experience.</p>
+  <section class="panel stack" id="get-token">
+    <h3>1. Connect your Discord user token</h3>
+    <p class="note">After signing in with Discord OAuth2, open <strong>Settings</strong> and paste your Discord user token (use a <strong>spare account</strong>, never your main account). JoinWatch stores it server-side in your own database row and opens an isolated client just for your workspace.</p>
+    <div class="well amber">
+      <b>Keep your token safe</b>
+      <p>Your user token acts like a password for that Discord account. Never share it in screenshots or chat, and never paste unknown scripts into your browser Console.</p>
+    </div>
+    <h4>How to find your Discord user token (step-by-step)</h4>
+    <ol class="steps">
+      <li><span>Open a desktop browser (Chrome, Edge, or Brave) and sign in at <code>https://discord.com/app</code> with your <strong>spare</strong> Discord account.</span></li>
+      <li><span>Open <strong>Developer Tools</strong>: press <code>Ctrl + Shift + I</code> (or <code>F12</code>) on Windows/Linux, or <code>Cmd + Option + I</code> on Mac.</span></li>
+      <li><span>Click the <strong>Network</strong> tab, then click <strong>Fetch/XHR</strong> to filter requests.</span></li>
+      <li><span>Click any server or channel in Discord (or reload the page) so requests appear, then click a request going to <code>discord.com/api/...</code> (such as <code>messages</code> or <code>@me</code>).</span></li>
+      <li><span>Open the <strong>Headers</strong> panel, scroll to <strong>Request Headers</strong>, find the line labeled <code>authorization</code>, and copy the long token value next to it (without the word <code>authorization:</code> or spaces).</span></li>
+      <li><span>Paste that token into <strong>Settings &rarr; Discord User Token</strong> in JoinWatch and click <strong>Save &amp; connect</strong>.</span></li>
+      <li><span>Close Developer Tools and simply close the Discord browser tab when done—<strong>do not click Log Out</strong> in Discord, or the token will stop working.</span></li>
+    </ol>
   </section>
 
   <section class="panel stack">
     <h3>2. Your isolated workspace (up to 40 source servers)</h3>
     <ol class="steps">
-      <li><span><strong>Sign in with Discord:</strong> Your servers, destination channel, and join logs are private to your account. Other users on this website cannot see or touch your setup.</span></li>
+      <li><span><strong>Sign in with Discord:</strong> Your servers, destination channel, token, and join logs are private to your account. Other users on this website cannot see or touch your setup.</span></li>
       <li><span><strong>Pick your destination channel:</strong> On the Overview tab, pick your private server and private admin channel (and optionally a Discord User ID for backup DMs).</span></li>
-      <li><span><strong>Monitor up to 40 servers:</strong> Open the Servers tab and click <em>Monitor server</em> or <em>Add bot</em> for up to 40 source servers. Any new member who enters those servers—admin or non-admin—immediately triggers an alert with their clickable <code>@mention</code>.</span></li>
+      <li><span><strong>Monitor up to 40 servers:</strong> Open the Servers tab and click <em>Monitor server</em> for up to 40 source servers your token account belongs to. Any new member who enters those servers triggers an alert with their clickable <code>@mention</code>.</span></li>
     </ol>
   </section>
 
   <section class="panel stack">
-    <h3>3. Required Discord settings</h3>
-    <p class="note">In the Discord Developer Portal under <strong>Bot</strong>, make sure <strong>Server Members Intent</strong> is turned ON. In your private destination channel, give the bot role <strong>View Channel</strong>, <strong>Send Messages</strong>, and <strong>Embed Links</strong>. Under <strong>OAuth2 &gt; Redirects</strong>, add your site's <code>/auth/callback</code> URL.</p>
+    <h3>3. Private channel vs Group DM</h3>
+    <p class="note">Use a <strong>private text channel</strong> inside a server (visible only to you and your admins) as your destination channel, and make sure the connected account can view and send messages in that channel.</p>
   </section>
 </main>`;
 
@@ -120,6 +134,24 @@ export function renderDashboardPage({
     { id: "settings", label: "Settings", icon: "settings" },
   ];
 
+  const clientStatus = tenant.clientStatus || (botOnline ? "ready" : "offline");
+  const initialBannerHidden =
+    tenant.hasToken && clientStatus !== "error" ? " hidden" : "";
+  const initialPillState = botOnline
+    ? "online"
+    : clientStatus === "connecting"
+      ? "connecting"
+      : clientStatus === "error"
+        ? "error"
+        : "offline";
+  const initialPillLabel = botOnline
+    ? "Client Online"
+    : clientStatus === "connecting"
+      ? "Connecting"
+      : clientStatus === "error"
+        ? "Error"
+        : "Offline";
+
   const overviewHtml = `
 <div class="view-head">
   <div>
@@ -128,18 +160,26 @@ export function renderDashboardPage({
     <p>Choose where alerts drop, monitor up to 40 source servers, and inspect recent joins.</p>
   </div>
   <div class="actions">
-    <a class="btn btn-quiet btn-sm" href="/auth/bot-invite">${icon("plus", "i-sm")}<span>Add bot to server</span></a>
+    <a class="btn btn-quiet btn-sm" href="#settings">${icon("settings", "i-sm")}<span>Discord token</span></a>
     <button type="button" class="btn btn-dark btn-sm" id="testAlertBtn">${icon("bell", "i-sm")}<span class="btn-label">Send test alert</span></button>
   </div>
+</div>
+
+<div class="banner${clientStatus === "error" ? " err" : ""}" id="tokenBanner" role="status"${initialBannerHidden}>
+  <div>
+    <b id="tokenBannerTitle">${tenant.hasToken ? "Discord client needs attention" : "Connect your Discord user token"}</b>
+    <span id="tokenBannerSub">${tenant.hasToken ? "Open Settings to verify or replace your saved token." : "Save your Discord user token in Settings to load your servers and start monitoring joins."}</span>
+  </div>
+  <a class="btn btn-dark btn-sm" href="#settings">Open token settings</a>
 </div>
 
 <div class="band">
   <div class="band-in">
     <dl class="readouts">
-      <div class="ro" id="roBotBox" data-state="${botOnline ? "online" : "offline"}">
-        <dt>Bot connection</dt>
-        <dd><i class="dot" aria-hidden="true"></i><span id="roBot">${botOnline ? "Online" : "Connecting"}</span></dd>
-        <small id="roBotSub">Checking self-bot gateway…</small>
+      <div class="ro" id="roBotBox" data-state="${initialPillState}">
+        <dt>Discord connection</dt>
+        <dd><i class="dot" aria-hidden="true"></i><span id="roBot">${botOnline ? "Online" : clientStatus === "connecting" ? "Connecting" : clientStatus === "error" ? "Error" : "Offline"}</span></dd>
+        <small id="roBotSub">${tenant.hasToken ? "Checking Discord connection…" : "Save your user token in Settings"}</small>
       </div>
       <div class="ro">
         <dt>Destination channel</dt>
@@ -223,7 +263,7 @@ export function renderDashboardPage({
   </div>
   <div class="actions">
     <button type="button" class="btn btn-quiet btn-sm" id="refreshServersBtn">${icon("refresh", "i-sm")}<span class="btn-label">Refresh list</span></button>
-    <a class="btn btn-primary btn-sm" href="/auth/bot-invite">${icon("plus", "i-sm")}<span>Add bot to new server</span></a>
+    <a class="btn btn-primary btn-sm" href="#settings">${icon("settings", "i-sm")}<span>Token settings</span></a>
   </div>
 </div>
 
@@ -245,7 +285,7 @@ export function renderDashboardPage({
     </div>
     <div class="state" id="monitoredServersEmpty" hidden>
       <b>No servers monitored yet</b>
-      <span>Pick any available server on the right or click <em>Add bot to new server</em>.</span>
+      <span>Pick any available server on the right after connecting your Discord user token.</span>
     </div>
     <ul class="server-list" id="monitoredServersList"></ul>
   </section>
@@ -254,12 +294,12 @@ export function renderDashboardPage({
     <div class="panel-head">
       <div>
         <h3 id="availH">Available to Monitor</h3>
-        <p class="sub">Servers you are in where the bot is already installed.</p>
+        <p class="sub">Servers your connected Discord token account belongs to.</p>
       </div>
     </div>
     <div class="state" id="availableServersEmpty" hidden>
-      <b>All matching servers are already monitored</b>
-      <span>Need another server? Add the bot to it below.</span>
+      <b>No unmonitored servers ready</b>
+      <span>Connect your Discord user token in Settings, or join additional servers with that account and refresh.</span>
     </div>
     <ul class="server-list" id="availableServersList"></ul>
   </section>
@@ -269,11 +309,11 @@ export function renderDashboardPage({
   <div class="panel-head">
     <div>
       <h3 id="inviteH">Your Other Discord Servers</h3>
-      <p class="sub">Servers you belong to where the bot has not been added yet. Adding the bot from here automatically monitors it (if under 40).</p>
+      <p class="sub">Servers your login account belongs to that your connected token account has not joined yet.</p>
     </div>
   </div>
   <div class="state" id="inviteServersEmpty" hidden>
-    <b>The bot is already in all of your Discord servers</b>
+    <b>Your connected token is in all of your Discord servers</b>
     <span>Everything looks connected.</span>
   </div>
   <ul class="server-list" id="inviteServersList"></ul>
@@ -332,7 +372,7 @@ export function renderDashboardPage({
   <div>
     <p class="eyebrow">Preferences</p>
     <h2 id="h-settings">Workspace Settings</h2>
-    <p>Customize how your workspace filters joins and delivers alerts.</p>
+    <p>Connect your Discord user token and customize how your workspace filters joins and delivers alerts.</p>
   </div>
 </div>
 
@@ -341,14 +381,32 @@ export function renderDashboardPage({
     <div class="panel-head">
       <div>
         <h3 id="discordTokenH">Discord User Token</h3>
-        <p class="sub">Enter your Discord user token.</p>
+        <p class="sub">Saved privately to your Supabase workspace to connect your isolated Discord client.</p>
       </div>
+      <span class="chip" id="tokenStatusChip">${tenant.hasToken ? `Saved ••••${esc(tenant.tokenLast4 || "")}` : "Not saved"}</span>
     </div>
-    <div class="field">
-      <label for="discordUserToken">User Token</label>
-      <input id="discordUserToken" class="input mono" type="password" placeholder="Paste Discord user token" autocomplete="off" spellcheck="false">
-    </div>
+    <form id="tokenForm" class="stack" method="POST" action="/api/me/token" aria-labelledby="discordTokenH">
+      <div class="well" id="tokenStatusWell">
+        <b id="tokenStatusTitle">${tenant.hasToken ? "Discord token saved" : "No Discord user token connected"}</b>
+        <p id="tokenStatusSub">${tenant.hasToken ? "Checking your client status…" : "Paste a Discord user token below to save it in Supabase and connect."}</p>
+      </div>
+      <div class="field">
+        <label for="discordUserToken">User Token <span aria-hidden="true">*</span></label>
+        <span id="discordTokenHint" class="hint">Stored server-side only (never sent back to the browser). Use a spare account token, never your main account. <a href="/guide#get-token">How to find your token</a></span>
+        <div class="input-row">
+          <input id="discordUserToken" name="token" class="input mono" type="password" minlength="20" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" placeholder="${tenant.hasToken ? "Paste a new token to replace the saved one" : "Paste Discord user token"}" aria-describedby="discordTokenHint" aria-invalid="false" data-error="discordTokenErr">
+          <button type="button" class="btn btn-quiet" id="toggleTokenBtn" aria-pressed="false" aria-controls="discordUserToken">Show</button>
+        </div>
+        <span id="discordTokenErr" class="error-msg">Enter a valid Discord user token (at least 20 characters, no spaces).</span>
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn btn-primary" id="saveTokenBtn"><span class="btn-label">Save &amp; connect</span></button>
+        <button type="button" class="btn btn-danger" id="clearTokenBtn"${tenant.hasToken ? "" : " hidden"}><span class="btn-label">Disconnect &amp; clear</span></button>
+        <span class="form-msg" id="tokenMsg" role="status"></span>
+      </div>
+    </form>
   </section>
+
   <section class="panel" aria-labelledby="prefH">
     <div class="panel-head">
       <div>
@@ -393,11 +451,11 @@ export function renderDashboardPage({
     </div>
     <div class="well">
       <b>Private channel permissions</b>
-      <p>Make sure the bot role has <strong>View Channel</strong>, <strong>Send Messages</strong>, and <strong>Embed Links</strong> inside your private admin channel.</p>
+      <p>Make sure the connected Discord account has permission to <strong>View Channel</strong>, <strong>Send Messages</strong>, and <strong>Embed Links</strong> inside your private admin channel.</p>
     </div>
     <div class="well ev">
       <b>Need the beginner guide?</b>
-      <p>Open the <a href="/guide">step-by-step non-developer guide</a> anytime to share setup instructions with clients.</p>
+      <p>Open the <a href="/guide">step-by-step non-developer guide</a> anytime to share setup instructions.</p>
     </div>
   </section>
 </div>`;
@@ -412,13 +470,13 @@ export function renderDashboardPage({
     title: "Control Centre | JoinWatch",
     nav,
     identity: {
-      name: tenant.globalName || tenant.username,
-      sub: `@${tenant.username}`,
+      name: tenant.globalName || tenant.username || "User",
+      sub: `@${tenant.username || "user"}`,
       avatarUrl: tenant.avatarUrl,
     },
     status: {
-      state: botOnline ? "online" : "offline",
-      label: botOnline ? "Self-Bot Online" : "Connecting",
+      state: initialPillState,
+      label: initialPillLabel,
     },
     topActions,
     views: [

@@ -17,11 +17,15 @@ const webAuth = createWebAuth({ config });
 const state = {
   supabaseReady: false,
   clientsReady: 0,
+  lastMemberJoinAt: null,
 };
 
 const clientManager = createClientManager({
   store,
   onStatusChange: async (tenantId, status, message) => {
+    state.clientsReady = clientManager
+      .listStatuses()
+      .filter((item) => item.ready).length;
     try {
       await store.setClientStatus(tenantId, status, message);
     } catch (err) {
@@ -30,6 +34,12 @@ const clientManager = createClientManager({
         errorMessage(err),
       );
     }
+  },
+  onJoinRecorded: (_tenantId, record) => {
+    state.lastMemberJoinAt = record.joined_at;
+    state.clientsReady = clientManager
+      .listStatuses()
+      .filter((item) => item.ready).length;
   },
 });
 

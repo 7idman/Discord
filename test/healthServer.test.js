@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { buildHourlyBuckets, startHealthServer } from "../src/healthServer.js";
 
-test("reports liveness separately from dependency readiness", async (context) => {
+test("reports liveness separately from Supabase readiness", async (context) => {
   const state = {
-    discordReady: false,
     supabaseReady: false,
     lastMemberJoinAt: null,
   };
-  const server = startHealthServer({ port: 0, state });
+  const clientManager = {
+    listStatuses: () => [],
+  };
+  const server = startHealthServer({ port: 0, state, clientManager });
   context.after(
     () => new Promise((resolve) => server.close(() => resolve())),
   );
@@ -21,23 +23,20 @@ test("reports liveness separately from dependency readiness", async (context) =>
 
   const healthResponse = await fetch(`${baseUrl}/health`);
   assert.equal(healthResponse.status, 200);
-  assert.deepEqual(await healthResponse.json(), {
-    status: "ok",
-    discordReady: false,
-    supabaseReady: false,
-    lastMemberJoinAt: null,
-  });
+  const healthBody = await healthResponse.json();
+  assert.equal(healthBody.status, "ok");
+  assert.equal(healthBody.supabaseReady, false);
+  assert.equal(healthBody.clientsReady, 0);
+  assert.deepEqual(healthBody.clients, []);
 
   const notReadyResponse = await fetch(`${baseUrl}/ready`);
   assert.equal(notReadyResponse.status, 503);
 
-  state.discordReady = true;
   state.supabaseReady = true;
   const readyResponse = await fetch(`${baseUrl}/ready`);
   assert.equal(readyResponse.status, 200);
   assert.equal((await readyResponse.json()).status, "ready");
 });
-
 
 test("builds 24 rolling hourly buckets for the exact last 24 hours", () => {
   const now = new Date("2026-12-12T12:30:00.000Z");
@@ -72,10 +71,9 @@ test("settings updates preserve the backup Admin DM unless explicitly changed", 
     adminDmUserId: "555555555555555555",
   };
   let lastPatch = null;
-  const routeStore = {
-    isHydrated: () => true,
-    getTenant: () => ({ ...tenant }),
-    updateTenantSettings: async (_tenantId, patch) => {
+  const store = {
+    getTenant: async () => ({ ...tenant }),
+    updateSettings: async (_tenantId, patch) => {
       lastPatch = patch;
       Object.assign(tenant, patch);
       return { ...tenant };
@@ -90,8 +88,8 @@ test("settings updates preserve the backup Admin DM unless explicitly changed", 
   };
   const server = startHealthServer({
     port: 0,
-    state: { discordReady: true, supabaseReady: true, lastMemberJoinAt: null },
-    routeStore,
+    state: { supabaseReady: true, lastMemberJoinAt: null },
+    store,
     webAuth,
   });
   context.after(
@@ -109,8 +107,9 @@ test("settings updates preserve the backup Admin DM unless explicitly changed", 
     body: JSON.stringify({ ignoreBots: false }),
   });
   assert.equal(partialUpdate.status, 200);
-  assert.equal(lastPatch.adminDmUserId, "555555555555555555");
+  assert.equal("adminDmUserId" in lastPatch, false);
   assert.equal(tenant.adminDmUserId, "555555555555555555");
+  assert.equal(tenant.ignoreBots, false);
 
   const explicitClear = await fetch(url, {
     method: "POST",
@@ -121,4 +120,3 @@ test("settings updates preserve the backup Admin DM unless explicitly changed", 
   assert.equal(lastPatch.adminDmUserId, null);
   assert.equal(tenant.adminDmUserId, null);
 });
-

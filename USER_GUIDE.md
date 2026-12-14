@@ -37,12 +37,27 @@ To actually watch joins, JoinWatch needs a **Discord user token** for an account
 
 After you are signed in on the website, the token is saved with **your** account only (in the project database). Other users cannot see it.
 
-How to save it depends on how the site is set up:
+### How to get your Discord user token (step-by-step)
 
-- If there is a **Settings** or **Token** box on the dashboard, paste it there and save.
+1. Open a **desktop web browser** (Chrome, Edge, or Brave) and sign in at `https://discord.com/app` using the **spare** Discord account you want JoinWatch to use.
+2. Open your browser's **Developer Tools**:
+   - **Windows / Linux:** press `Ctrl + Shift + I` (or `F12`).
+   - **Mac:** press `Cmd + Option + I`.
+3. Click the **Network** tab at the top of Developer Tools, then click **Fetch/XHR** to filter the list.
+4. Click any server, channel, or DM inside Discord (or refresh with `F5` / `Ctrl + R`) so requests show up in the list.
+5. Click a request to `discord.com/api/...` (such as `messages`, `@me`, or `science`), then select the **Headers** tab.
+6. Scroll to **Request Headers** and find the line labeled **`authorization`**.
+7. Copy the long value next to `authorization` (letters, numbers, and dots—do **not** copy the word `authorization:` itself or extra spaces).
+8. Paste it into **Settings → Discord User Token** on JoinWatch and click **Save & connect**.
+9. Close Developer Tools when finished. **Do not click Log Out** in that Discord browser tab afterwards (logging out invalidates the token); simply close the tab.
+10. **Safety rule:** Never paste unknown scripts into the Developer Tools Console, and never share your token in chat or screenshots.
+
+How to save it in JoinWatch:
+
+- Open **Settings** on the dashboard, paste your token into **Discord User Token**, and click **Save & connect**.
 - Operators can also save it with a logged-in request to `POST /api/me/token`.
 
-You should only ever see confirmation that a token is saved (and maybe the last few characters)—not the full token again.
+You should only ever see confirmation that a token is saved (and the last 4 characters)—not the full token again.
 
 ---
 
@@ -72,7 +87,7 @@ Only joins on servers you added are stored for **your** workspace.
 
 Open **Join Logs** to see recent joins for your workspace and search by name or server.
 
-A **Test** action (if shown) only adds a fake entry to **your** history so you can check the UI.
+Clicking **Send test alert** sends a `[TEST]` join alert to your connected destination channel (or backup Admin DM) and records it in **your** history so you can verify everything works.
 
 ---
 

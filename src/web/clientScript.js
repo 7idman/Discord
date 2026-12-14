@@ -105,6 +105,25 @@ export function dashboardClientScript() {
     });
   }
 
+  function linkError(input, shown) {
+    if (!input) return;
+    var errorId = input.getAttribute('data-error');
+    if (!errorId) return;
+    var ids = (input.getAttribute('aria-describedby') || '').split(/\\s+/).filter(function (id) {
+      return id && id !== errorId;
+    });
+    if (shown) ids.push(errorId);
+    if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+    else input.removeAttribute('aria-describedby');
+  }
+
+  function syncInputAria(input, invalid) {
+    if (!input) return;
+    input.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    input.classList.toggle('user-invalid-fallback', Boolean(invalid));
+    linkError(input, Boolean(invalid));
+  }
+
   // ── Views (hash router) ────────────────────────────────────────
   function initViews() {
     var views = $$('[data-view]');
@@ -133,7 +152,8 @@ export function dashboardClientScript() {
     me: null,
     servers: null,
     events: [],
-    filter: 'all'
+    filter: 'all',
+    pollTimer: null
   };
 
   function renderSparkline(buckets) {
@@ -145,22 +165,28 @@ export function dashboardClientScript() {
     var max = 1;
     var sum = 0;
     buckets.forEach(function (b) {
-      sum += b.count;
-      if (b.count > max) max = b.count;
+      var count = typeof b === 'number' ? b : (b.count || 0);
+      sum += count;
+      if (count > max) max = count;
     });
     if (totalEl) totalEl.textContent = sum + (sum === 1 ? ' join' : ' joins');
     buckets.forEach(function (b, i) {
-      var bar = el('i', { title: b.label + ': ' + b.count + ' join(s)' });
+      var count = typeof b === 'number' ? b : (b.count || 0);
+      var label = typeof b === 'number' ? (i + 'h') : b.label;
+      var bar = el('i', { title: label + ': ' + count + ' join(s)' });
       bar.style.setProperty('--i', i);
-      if (b.count === 0) bar.setAttribute('data-k', 'zero');
-      else bar.style.setProperty('--h', Math.max(8, Math.round((b.count / max) * 100)) + '%');
+      if (count === 0) bar.setAttribute('data-k', 'zero');
+      else bar.style.setProperty('--h', Math.max(8, Math.round((count / max) * 100)) + '%');
       host.appendChild(bar);
     });
     if (axis && buckets.length >= 2) {
+      var lbl = function (b, idx) { return typeof b === 'number' ? (idx + 'h') : b.label; };
       axis.textContent = '';
-      axis.appendChild(el('span', { text: buckets[0].label }));
-      axis.appendChild(el('span', { text: buckets[Math.floor(buckets.length / 2)].label }));
-      axis.appendChild(el('span', { text: buckets[buckets.length - 1].label }));
+      axis.appendChild(el('span', { text: lbl(buckets[0], 0) }));
+      var mid = Math.floor(buckets.length / 2);
+      axis.appendChild(el('span', { text: lbl(buckets[mid], mid) }));
+      var last = buckets.length - 1;
+      axis.appendChild(el('span', { text: lbl(buckets[last], last) }));
     }
   }
 
@@ -168,17 +194,54 @@ export function dashboardClientScript() {
     if (!state.me) return;
     var t = state.me.tenant;
     var botReady = Boolean(state.me.botOnline);
+    var clientStatus = state.me.clientStatus || (botReady ? 'ready' : 'offline');
+    var hasToken = Boolean(state.me.hasToken);
+    var pillState = botReady ? 'online' : clientStatus === 'connecting' ? 'connecting' : clientStatus === 'error' ? 'error' : 'offline';
+
     var pill = $('#topStatus');
     var pillText = $('#topStatusText');
-    if (pill) pill.setAttribute('data-state', botReady ? 'online' : 'offline');
-    if (pillText) pillText.textContent = botReady ? 'Self-Bot Online' : 'Connecting';
+    if (pill) pill.setAttribute('data-state', pillState);
+    if (pillText) {
+      pillText.textContent = botReady ? 'Client Online' : clientStatus === 'connecting' ? 'Connecting' : clientStatus === 'error' ? 'Error' : 'Offline';
+    }
 
     var roBot = $('#roBot');
     var roBotBox = $('#roBotBox');
     var roBotSub = $('#roBotSub');
-    if (roBotBox) roBotBox.setAttribute('data-state', botReady ? 'online' : 'offline');
-    if (roBot) roBot.textContent = botReady ? 'Online' : 'Offline';
-    if (roBotSub) roBotSub.textContent = state.me.botTag ? 'Logged in as ' + state.me.botTag : 'Waiting for Discord';
+    if (roBotBox) roBotBox.setAttribute('data-state', pillState);
+    if (roBot) {
+      roBot.textContent = botReady ? 'Online' : clientStatus === 'connecting' ? 'Connecting' : clientStatus === 'error' ? 'Error' : 'Offline';
+    }
+    if (roBotSub) {
+      if (botReady && state.me.botTag) {
+        roBotSub.textContent = 'Logged in as ' + state.me.botTag;
+      } else if (clientStatus === 'connecting') {
+        roBotSub.textContent = 'Connecting to Discord…';
+      } else if (clientStatus === 'error') {
+        roBotSub.textContent = state.me.clientStatusMessage || 'Token connection failed';
+      } else if (hasToken) {
+        roBotSub.textContent = 'Saved token is offline';
+      } else {
+        roBotSub.textContent = 'Save your user token in Settings';
+      }
+    }
+
+    var banner = $('#tokenBanner');
+    var bannerTitle = $('#tokenBannerTitle');
+    var bannerSub = $('#tokenBannerSub');
+    if (banner) {
+      var showBanner = !hasToken || clientStatus === 'error';
+      banner.hidden = !showBanner;
+      banner.className = 'banner' + (clientStatus === 'error' ? ' err' : '');
+      if (bannerTitle) {
+        bannerTitle.textContent = clientStatus === 'error' ? 'Discord client connection error' : 'Connect your Discord user token';
+      }
+      if (bannerSub) {
+        bannerSub.textContent = clientStatus === 'error'
+          ? (state.me.clientStatusMessage || 'Your saved token could not connect. Open Settings to update it.')
+          : 'Save your Discord user token in Settings to load your servers and start monitoring joins.';
+      }
+    }
 
     var roDest = $('#roDest');
     var roDestSub = $('#roDestSub');
@@ -226,6 +289,74 @@ export function dashboardClientScript() {
     }
   }
 
+  function renderTokenSection() {
+    if (!state.me) return;
+    var hasToken = Boolean(state.me.hasToken);
+    var last4 = state.me.tokenLast4 || '';
+    var status = state.me.clientStatus || (state.me.botOnline ? 'ready' : 'offline');
+    var msg = state.me.clientStatusMessage || '';
+    var tag = state.me.botTag || '';
+
+    var chip = $('#tokenStatusChip');
+    var well = $('#tokenStatusWell');
+    var title = $('#tokenStatusTitle');
+    var sub = $('#tokenStatusSub');
+    var input = $('#discordUserToken');
+    var clearBtn = $('#clearTokenBtn');
+
+    if (chip) {
+      if (!hasToken) {
+        chip.className = 'chip';
+        chip.textContent = 'Not saved';
+      } else if (status === 'ready') {
+        chip.className = 'chip ev';
+        chip.textContent = 'Connected ••••' + last4;
+      } else if (status === 'connecting') {
+        chip.className = 'chip amber';
+        chip.textContent = 'Connecting ••••' + last4;
+      } else if (status === 'error') {
+        chip.className = 'chip red';
+        chip.textContent = 'Error ••••' + last4;
+      } else {
+        chip.className = 'chip';
+        chip.textContent = 'Saved ••••' + last4;
+      }
+    }
+
+    if (well) {
+      well.className = 'well' + (status === 'ready' ? ' ev' : status === 'error' ? ' red' : hasToken && status === 'connecting' ? ' amber' : '');
+    }
+    if (title) {
+      if (!hasToken) title.textContent = 'No Discord user token connected';
+      else if (status === 'ready') title.textContent = tag ? 'Connected as ' + tag : 'Discord client connected';
+      else if (status === 'connecting') title.textContent = 'Connecting to Discord…';
+      else if (status === 'error') title.textContent = 'Connection failed';
+      else title.textContent = 'Discord token saved (offline)';
+    }
+    if (sub) {
+      if (!hasToken) {
+        sub.textContent = 'Paste a Discord user token below to save it in Supabase and start your isolated client.';
+      } else if (status === 'ready') {
+        sub.textContent = 'Token ending in ••••' + last4 + ' is saved in Supabase and actively watching your monitored servers.';
+      } else if (status === 'connecting') {
+        sub.textContent = 'Token ending in ••••' + last4 + ' is saved in Supabase. Establishing Discord gateway connection…';
+      } else if (status === 'error') {
+        sub.textContent = msg || 'Saved token failed to authenticate with Discord. Paste a fresh token below to reconnect.';
+      } else {
+        sub.textContent = 'Token ending in ••••' + last4 + ' is saved in Supabase.';
+      }
+    }
+
+    if (input) {
+      input.placeholder = hasToken
+        ? 'Saved (••••' + last4 + ') — paste a new token to replace'
+        : 'Paste Discord user token';
+    }
+    if (clearBtn) {
+      clearBtn.hidden = !hasToken;
+    }
+  }
+
   function populateDestinationControls() {
     var guildSelect = $('#destGuildSelect');
     var channelSelect = $('#destChannelSelect');
@@ -234,10 +365,17 @@ export function dashboardClientScript() {
 
     var t = state.me.tenant;
     var currentGuildId = guildSelect.value || t.destinationGuildId || '';
-    guildSelect.textContent = '';
-    guildSelect.appendChild(el('option', { value: '', text: 'Select a Discord server…' }));
-
     var candidates = state.servers.destinationCandidates || [];
+
+    guildSelect.textContent = '';
+    if (!candidates.length && !state.me.hasToken) {
+      guildSelect.appendChild(el('option', { value: '', text: 'Save your Discord token in Settings first…' }));
+    } else if (!candidates.length && !state.me.botOnline) {
+      guildSelect.appendChild(el('option', { value: '', text: 'Waiting for Discord client connection…' }));
+    } else {
+      guildSelect.appendChild(el('option', { value: '', text: 'Select a Discord server…' }));
+    }
+
     candidates.forEach(function (g) {
       var opt = el('option', { value: g.id, text: g.name + ' (' + g.id + ')' });
       if (g.id === currentGuildId) opt.selected = true;
@@ -363,7 +501,7 @@ export function dashboardClientScript() {
         if (monitored.length >= cap) btn.disabled = true;
         btn.addEventListener('click', function () {
           busy(btn, true, 'Adding');
-          api('/api/me/servers', { body: { guildId: s.id } }).then(function () {
+          api('/api/me/servers', { body: { guildId: s.id, guildName: s.name } }).then(function () {
             toast('Now monitoring ' + s.name + '.');
             return refreshAll();
           }).catch(function (err) {
@@ -391,19 +529,17 @@ export function dashboardClientScript() {
       inviteHost.textContent = '';
       inviteEmpty.hidden = needsBot.length > 0;
       needsBot.forEach(function (s) {
-        var link = el('a', {
-          class: 'btn btn-quiet btn-sm',
-          href: '/auth/bot-invite?guild_id=' + encodeURIComponent(s.id)
-        }, el('span', { class: 'btn-label', text: 'Join / Add' }));
         inviteHost.appendChild(el('li', { class: 'server-row' },
           el('div', { class: 'server-meta' },
             makeServerAvatar(s),
             el('div', { class: 'server-name' },
               el('b', { text: s.name }),
-              el('span', { text: s.id + (s.isManager ? ' • Can add bot' : ' • Ask server admin to invite') })
+              el('span', { text: s.id + ' • Join with your token account in Discord, then refresh' })
             )
           ),
-          el('div', { class: 'server-acts' }, link)
+          el('div', { class: 'server-acts' },
+            el('span', { class: 'chip', text: 'Token not in server' })
+          )
         ));
       });
     }
@@ -485,6 +621,7 @@ export function dashboardClientScript() {
       state.servers = results[1];
       state.events = results[2].events || [];
       renderOverview();
+      renderTokenSection();
       populateDestinationControls();
       renderServersView();
       renderLogsTable();
@@ -492,7 +629,171 @@ export function dashboardClientScript() {
     });
   }
 
+  function scheduleStatusPoll(attemptsLeft) {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (attemptsLeft <= 0) return;
+    state.pollTimer = setTimeout(function () {
+      state.pollTimer = null;
+      refreshAll(true).then(function () {
+        if (state.me && state.me.clientStatus === 'connecting') {
+          scheduleStatusPoll(attemptsLeft - 1);
+        } else if (state.me && state.me.clientStatus === 'ready') {
+          var msg = $('#tokenMsg');
+          if (msg) {
+            msg.textContent = 'Connected' + (state.me.botTag ? ' as ' + state.me.botTag : '') + '.';
+            msg.className = 'form-msg ok';
+          }
+          toast('Discord client connected' + (state.me.botTag ? ' as ' + state.me.botTag : '') + '.');
+        } else if (state.me && state.me.clientStatus === 'error') {
+          var errMsg = state.me.clientStatusMessage || 'Could not connect with that token.';
+          var msgEl = $('#tokenMsg');
+          if (msgEl) {
+            msgEl.textContent = errMsg;
+            msgEl.className = 'form-msg err';
+          }
+          toast(errMsg, 'error');
+        }
+      }).catch(function () {});
+    }, 1500);
+  }
+
+  function validateTokenInput(input) {
+    if (!input) return false;
+    var val = input.value.trim();
+    if (!val) {
+      input.setCustomValidity('Paste your Discord user token.');
+      return false;
+    }
+    if (/\\s/.test(val)) {
+      input.setCustomValidity('Discord user token must not contain spaces or newlines.');
+      return false;
+    }
+    if (val.length < 20) {
+      input.setCustomValidity('Enter a valid Discord user token (at least 20 characters).');
+      return false;
+    }
+    input.setCustomValidity('');
+    return true;
+  }
+
   function wireForms() {
+    var tokenForm = $('#tokenForm');
+    var tokenInput = $('#discordUserToken');
+    var toggleTokenBtn = $('#toggleTokenBtn');
+    var clearTokenBtn = $('#clearTokenBtn');
+
+    if (toggleTokenBtn && tokenInput) {
+      toggleTokenBtn.addEventListener('click', function () {
+        var showing = tokenInput.type === 'text';
+        tokenInput.type = showing ? 'password' : 'text';
+        toggleTokenBtn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+        toggleTokenBtn.textContent = showing ? 'Show' : 'Hide';
+      });
+    }
+
+    if (tokenInput) {
+      var tokenTouched = false;
+      tokenInput.addEventListener('input', function () {
+        tokenInput.setCustomValidity('');
+        if (tokenTouched) {
+          var ok = validateTokenInput(tokenInput);
+          syncInputAria(tokenInput, !ok);
+        } else {
+          syncInputAria(tokenInput, false);
+        }
+      });
+      tokenInput.addEventListener('blur', function () {
+        if (!tokenInput.value.trim()) return;
+        tokenTouched = true;
+        var ok = validateTokenInput(tokenInput);
+        syncInputAria(tokenInput, !ok);
+      });
+      tokenInput.addEventListener('invalid', function () {
+        tokenTouched = true;
+        syncInputAria(tokenInput, true);
+      });
+    }
+
+    if (tokenForm && tokenInput) {
+      tokenForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var btn = $('#saveTokenBtn');
+        var msg = $('#tokenMsg');
+        var valid = validateTokenInput(tokenInput);
+        if (!valid) {
+          syncInputAria(tokenInput, true);
+          tokenInput.reportValidity();
+          tokenInput.focus();
+          return;
+        }
+        syncInputAria(tokenInput, false);
+        var rawToken = tokenInput.value.trim();
+        if (msg) { msg.textContent = ''; msg.className = 'form-msg'; }
+        busy(btn, true, 'Connecting');
+        api('/api/me/token', {
+          body: { token: rawToken }
+        }).then(function (res) {
+          tokenInput.value = '';
+          tokenInput.type = 'password';
+          if (toggleTokenBtn) {
+            toggleTokenBtn.setAttribute('aria-pressed', 'false');
+            toggleTokenBtn.textContent = 'Show';
+          }
+          syncInputAria(tokenInput, false);
+          if (res.clientError) {
+            if (msg) { msg.textContent = res.clientError; msg.className = 'form-msg err'; }
+            toast('Token saved, but Discord connection failed: ' + res.clientError, 'error');
+            return refreshAll(true);
+          }
+          if (res.clientStatus === 'ready') {
+            var label = 'Token saved & connected' + (res.botTag ? ' as ' + res.botTag : '') + '.';
+            if (msg) { msg.textContent = label; msg.className = 'form-msg ok'; }
+            toast(label);
+            return refreshAll(true);
+          }
+          if (msg) { msg.textContent = 'Token saved. Connecting to Discord…'; msg.className = 'form-msg ok'; }
+          toast('Token saved. Connecting to Discord…');
+          return refreshAll(true).then(function () {
+            scheduleStatusPoll(6);
+          });
+        }).catch(function (err) {
+          if (msg) { msg.textContent = err.message; msg.className = 'form-msg err'; }
+          toast(err.message, 'error');
+        }).then(function () { busy(btn, false); });
+      });
+    }
+
+    if (clearTokenBtn) {
+      clearTokenBtn.addEventListener('click', function () {
+        var msg = $('#tokenMsg');
+        confirmDialog({
+          title: 'Disconnect & clear Discord token?',
+          body: 'Your isolated Discord client will disconnect immediately and your saved user token will be removed from Supabase.',
+          ok: 'Disconnect & clear',
+          danger: true
+        }).then(function (yes) {
+          if (!yes) return;
+          busy(clearTokenBtn, true, 'Clearing');
+          api('/api/me/token', { body: { clear: true } }).then(function () {
+            if (tokenInput) {
+              tokenInput.value = '';
+              tokenInput.setCustomValidity('');
+              syncInputAria(tokenInput, false);
+            }
+            if (msg) { msg.textContent = 'Token cleared and client disconnected.'; msg.className = 'form-msg ok'; }
+            toast('Discord token cleared.');
+            return refreshAll(true);
+          }).catch(function (err) {
+            if (msg) { msg.textContent = err.message; msg.className = 'form-msg err'; }
+            toast(err.message, 'error');
+          }).then(function () { busy(clearTokenBtn, false); });
+        });
+      });
+    }
+
     var guildSelect = $('#destGuildSelect');
     if (guildSelect) {
       guildSelect.addEventListener('change', function () {
@@ -549,6 +850,7 @@ export function dashboardClientScript() {
         busy(testBtn, true, 'Sending');
         api('/api/me/test', { method: 'POST', body: {} }).then(function (res) {
           toast(res.summary || 'Test alert sent!');
+          return refreshAll();
         }).catch(function (err) {
           toast(err.message, 'error');
         }).then(function () { busy(testBtn, false); });
@@ -647,6 +949,9 @@ export function dashboardClientScript() {
 
   refreshAll(Boolean(addedGuild)).then(function () {
     if (inviteNotice) toast(inviteNotice);
+    if (state.me && state.me.clientStatus === 'connecting') {
+      scheduleStatusPoll(6);
+    }
   }).catch(function (err) {
     toast(err.message, 'error');
   });

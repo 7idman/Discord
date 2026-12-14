@@ -6,6 +6,26 @@ function databaseError(action, error) {
   return new Error(`Supabase ${action} failed${code}: ${error?.message || error}`);
 }
 
+export function normalizeDiscordToken(rawToken) {
+  let trimmed = String(rawToken ?? "").trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (!trimmed) {
+    throw new Error("Discord user token is required.");
+  }
+  if (/\s/.test(trimmed)) {
+    throw new Error("Discord user token must not contain spaces or newlines.");
+  }
+  if (trimmed.length < 20) {
+    throw new Error("Token looks too short to be a Discord user token.");
+  }
+  return trimmed;
+}
+
 function toCamelTenant(row) {
   if (!row) return null;
   return {
@@ -34,22 +54,72 @@ function toCamelTenant(row) {
   };
 }
 
-export function createTenantStore(config) {
-  const client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-      persistSession: false,
-    },
-  });
+export function createTenantStore(config, { client: injectedClient = null } = {}) {
+  const client =
+    injectedClient ??
+    createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+      auth: {
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        persistSession: false,
+      },
+    });
+
+  async function ensureRowExists(tenantId) {
+    const existing = await client
+      .from("discord_tenants")
+      .select("tenant_id")
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+    if (existing.error) throw databaseError("check tenant", existing.error);
+    if (existing.data) return;
+
+    const now = new Date().toISOString();
+    const { error } = await client
+      .from("discord_tenants")
+      .upsert(
+        {
+          tenant_id: tenantId,
+          username: "unknown",
+          updated_at: now,
+        },
+        { onConflict: "tenant_id" },
+      );
+    if (error) throw databaseError("ensure tenant", error);
+  }
 
   return {
     async verifyConnection() {
-      const { error } = await client
-        .from("discord_tenants")
-        .select("tenant_id")
-        .limit(1);
-      if (error) throw databaseError("connection check", error);
+      const checks = [
+        [
+          "tenants table & token columns check",
+          client
+            .from("discord_tenants")
+            .select(
+              "tenant_id,discord_user_token,token_updated_at,client_status,client_status_message,client_ready_at",
+            )
+            .limit(1),
+        ],
+        [
+          "tenant servers table check",
+          client
+            .from("discord_tenant_servers")
+            .select("tenant_id,guild_id")
+            .limit(1),
+        ],
+        [
+          "member events table check",
+          client
+            .from("discord_member_events")
+            .select("event_id,tenant_id,is_admin,is_guild_owner,roles,route_results")
+            .limit(1),
+        ],
+      ];
+
+      for (const [label, query] of checks) {
+        const { error } = await query;
+        if (error) throw databaseError(label, error);
+      }
     },
 
     async getTenant(tenantId) {
@@ -88,19 +158,25 @@ export function createTenantStore(config) {
       return toCamelTenant(data);
     },
 
+    async ensureTenant(profile) {
+      const existing = await this.getTenant(profile.tenantId);
+      if (existing) return existing;
+      return this.upsertTenantProfile(profile);
+    },
+
     async saveUserToken(tenantId, token) {
-      const trimmed = String(token || "").trim();
-      if (trimmed.length < 20) {
-        throw new Error("Token looks too short to be a Discord user token.");
-      }
+      const normalized = normalizeDiscordToken(token);
+      await ensureRowExists(tenantId);
+      const now = new Date().toISOString();
       const { data, error } = await client
         .from("discord_tenants")
         .update({
-          discord_user_token: trimmed,
-          token_updated_at: new Date().toISOString(),
+          discord_user_token: normalized,
+          token_updated_at: now,
           client_status: "connecting",
           client_status_message: null,
-          updated_at: new Date().toISOString(),
+          client_ready_at: null,
+          updated_at: now,
         })
         .eq("tenant_id", tenantId)
         .select("*")
@@ -110,15 +186,17 @@ export function createTenantStore(config) {
     },
 
     async clearUserToken(tenantId) {
+      await ensureRowExists(tenantId);
+      const now = new Date().toISOString();
       const { data, error } = await client
         .from("discord_tenants")
         .update({
           discord_user_token: null,
-          token_updated_at: new Date().toISOString(),
+          token_updated_at: now,
           client_status: "offline",
           client_status_message: null,
           client_ready_at: null,
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         })
         .eq("tenant_id", tenantId)
         .select("*")
@@ -128,13 +206,14 @@ export function createTenantStore(config) {
     },
 
     async setClientStatus(tenantId, status, message = null) {
+      const now = new Date().toISOString();
       const patch = {
         client_status: status,
         client_status_message: message,
-        updated_at: new Date().toISOString(),
+        updated_at: now,
       };
       if (status === "ready") {
-        patch.client_ready_at = new Date().toISOString();
+        patch.client_ready_at = now;
       }
       const { error } = await client
         .from("discord_tenants")
@@ -144,16 +223,20 @@ export function createTenantStore(config) {
     },
 
     async setDestination(tenantId, dest) {
+      await ensureRowExists(tenantId);
+      const patch = {
+        destination_guild_id: dest.destinationGuildId ?? null,
+        destination_guild_name: dest.destinationGuildName ?? null,
+        destination_channel_id: dest.destinationChannelId ?? null,
+        destination_channel_name: dest.destinationChannelName ?? null,
+        updated_at: new Date().toISOString(),
+      };
+      if (dest.adminDmUserId !== undefined) {
+        patch.admin_dm_user_id = dest.adminDmUserId ?? null;
+      }
       const { data, error } = await client
         .from("discord_tenants")
-        .update({
-          destination_guild_id: dest.destinationGuildId ?? null,
-          destination_guild_name: dest.destinationGuildName ?? null,
-          destination_channel_id: dest.destinationChannelId ?? null,
-          destination_channel_name: dest.destinationChannelName ?? null,
-          admin_dm_user_id: dest.adminDmUserId ?? null,
-          updated_at: new Date().toISOString(),
-        })
+        .update(patch)
         .eq("tenant_id", tenantId)
         .select("*")
         .single();
@@ -162,12 +245,16 @@ export function createTenantStore(config) {
     },
 
     async updateSettings(tenantId, settings) {
+      await ensureRowExists(tenantId);
       const patch = { updated_at: new Date().toISOString() };
       if (settings.monitorDestinationServer !== undefined) {
         patch.monitor_destination_server = Boolean(settings.monitorDestinationServer);
       }
       if (settings.ignoreBots !== undefined) {
         patch.ignore_bots = Boolean(settings.ignoreBots);
+      }
+      if (settings.adminDmUserId !== undefined) {
+        patch.admin_dm_user_id = settings.adminDmUserId ?? null;
       }
       const { data, error } = await client
         .from("discord_tenants")
@@ -196,9 +283,12 @@ export function createTenantStore(config) {
     },
 
     async addServer(tenantId, { guildId, guildName }) {
+      await ensureRowExists(tenantId);
+      const tenant = await this.getTenant(tenantId);
+      const maxServers = Number(tenant?.maxSourceServers || config?.maxSourceServers || 40);
       const existing = await this.getServers(tenantId);
-      if (existing.length >= 40 && !existing.some((s) => s.guildId === guildId)) {
-        throw new Error("Maximum of 40 source servers reached.");
+      if (existing.length >= maxServers && !existing.some((s) => s.guildId === guildId)) {
+        throw new Error(`Maximum of ${maxServers} source servers reached.`);
       }
       const payload = {
         tenant_id: tenantId,
@@ -252,7 +342,7 @@ export function createTenantStore(config) {
 
     async appendEvent(tenantId, event) {
       const record = {
-        event_id: randomUUID(),
+        event_id: event.event_id || randomUUID(),
         tenant_id: tenantId,
         guild_id: event.guild_id,
         guild_name: event.guild_name || event.guild_id,
@@ -262,15 +352,21 @@ export function createTenantStore(config) {
           event.display_name || event.global_name || event.username || "unknown",
         avatar_url: event.avatar_url || null,
         is_bot: Boolean(event.is_bot),
+        is_admin: Boolean(event.is_admin),
+        is_guild_owner: Boolean(event.is_guild_owner),
+        roles: Array.isArray(event.roles) ? event.roles : [],
         account_created_at:
           event.account_created_at || new Date().toISOString(),
         joined_at: event.joined_at || new Date().toISOString(),
-        member_count: event.member_count ?? 0,
+        member_count: Number.isFinite(Number(event.member_count))
+          ? Math.max(0, Number(event.member_count))
+          : 0,
         admin_dm_sent: Boolean(event.admin_dm_sent),
-        admin_channel_message_sent: Boolean(
-          event.admin_channel_message_sent ?? true,
-        ),
-        delivery_errors: event.delivery_errors || [],
+        admin_channel_message_sent: Boolean(event.admin_channel_message_sent),
+        route_results: Array.isArray(event.route_results) ? event.route_results : [],
+        delivery_errors: Array.isArray(event.delivery_errors)
+          ? event.delivery_errors
+          : [],
       };
       const { data, error } = await client
         .from("discord_member_events")

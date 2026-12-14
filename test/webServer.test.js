@@ -1,35 +1,133 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { EventEmitter } from "node:events";
 import { startHealthServer } from "../src/healthServer.js";
-import { createRouteStore } from "../src/routeStore.js";
+import { createClientManager } from "../src/clientManager.js";
 import { createWebAuth, parseCookies } from "../src/webAuth.js";
 import { dashboardClientScript } from "../src/web/clientScript.js";
 
 function createTestHarness() {
   const sentMessages = [];
   const tenants = new Map();
+  const tenantTokens = new Map();
   const tenantServers = new Map();
   const eventsByTenant = new Map();
 
-  const database = {
-    getGlobalDestination: async () => null,
-    listMonitoredServers: async () => [],
-    listTenants: async () => [...tenants.values()],
-    upsertTenant: async (t) => {
-      tenants.set(t.tenantId, t);
-      return t;
+  const store = {
+    getTenant: async (tenantId) => tenants.get(tenantId) ?? null,
+    upsertTenantProfile: async ({ tenantId, username, globalName, avatarUrl }) => {
+      const existing = tenants.get(tenantId);
+      const next = {
+        tenantId,
+        username: username || "unknown",
+        globalName: globalName ?? null,
+        avatarUrl: avatarUrl ?? null,
+        destinationGuildId: existing?.destinationGuildId ?? null,
+        destinationGuildName: existing?.destinationGuildName ?? null,
+        destinationChannelId: existing?.destinationChannelId ?? null,
+        destinationChannelName: existing?.destinationChannelName ?? null,
+        adminDmUserId: existing?.adminDmUserId ?? null,
+        maxSourceServers: existing?.maxSourceServers ?? 40,
+        monitorDestinationServer: existing?.monitorDestinationServer ?? false,
+        ignoreBots: existing?.ignoreBots ?? true,
+        hasToken: Boolean(tenantTokens.get(tenantId)),
+        tokenLast4: tenantTokens.get(tenantId)
+          ? String(tenantTokens.get(tenantId)).slice(-4)
+          : null,
+        clientStatus: existing?.clientStatus ?? "offline",
+        clientStatusMessage: existing?.clientStatusMessage ?? null,
+        clientReadyAt: existing?.clientReadyAt ?? null,
+        tokenUpdatedAt: existing?.tokenUpdatedAt ?? null,
+      };
+      tenants.set(tenantId, next);
+      return next;
     },
-    listAllTenantServers: async () => [...tenantServers.values()],
-    upsertTenantServer: async (s) => {
-      tenantServers.set(`${s.tenantId}:${s.guildId}`, s);
-      return s;
+    listTenantsWithTokens: async () => [],
+    saveUserToken: async (tenantId, token) => {
+      const existing = tenants.get(tenantId);
+      tenantTokens.set(tenantId, token);
+      const next = {
+        ...existing,
+        hasToken: true,
+        tokenLast4: token.slice(-4),
+        clientStatus: "connecting",
+        clientStatusMessage: null,
+        tokenUpdatedAt: new Date().toISOString(),
+      };
+      tenants.set(tenantId, next);
+      return next;
     },
-    deleteTenantServer: async ({ tenantId, guildId }) => {
-      tenantServers.delete(`${tenantId}:${guildId}`);
+    clearUserToken: async (tenantId) => {
+      const existing = tenants.get(tenantId);
+      tenantTokens.delete(tenantId);
+      const next = {
+        ...existing,
+        hasToken: false,
+        tokenLast4: null,
+        clientStatus: "offline",
+        clientStatusMessage: null,
+        clientReadyAt: null,
+      };
+      tenants.set(tenantId, next);
+      return next;
     },
-    listMemberEventsForTenant: async (tenantId) =>
-      eventsByTenant.get(tenantId) ?? [],
+    setClientStatus: async (tenantId, status, message = null) => {
+      const existing = tenants.get(tenantId);
+      if (!existing) return;
+      tenants.set(tenantId, {
+        ...existing,
+        clientStatus: status,
+        clientStatusMessage: message,
+        clientReadyAt:
+          status === "ready" ? new Date().toISOString() : existing.clientReadyAt,
+      });
+    },
+    setDestination: async (tenantId, dest) => {
+      const existing = tenants.get(tenantId);
+      const next = {
+        ...existing,
+        destinationGuildId: dest.destinationGuildId ?? null,
+        destinationGuildName: dest.destinationGuildName ?? null,
+        destinationChannelId: dest.destinationChannelId ?? null,
+        destinationChannelName: dest.destinationChannelName ?? null,
+        adminDmUserId:
+          dest.adminDmUserId !== undefined
+            ? dest.adminDmUserId
+            : existing.adminDmUserId,
+      };
+      tenants.set(tenantId, next);
+      return next;
+    },
+    updateSettings: async (tenantId, patch) => {
+      const existing = tenants.get(tenantId);
+      const next = { ...existing, ...patch };
+      tenants.set(tenantId, next);
+      return next;
+    },
+    getServers: async (tenantId) => [...(tenantServers.get(tenantId)?.values() ?? [])],
+    addServer: async (tenantId, { guildId, guildName }) => {
+      if (!tenantServers.has(tenantId)) tenantServers.set(tenantId, new Map());
+      const item = {
+        guildId,
+        guild_id: guildId,
+        guildName,
+        guild_name: guildName,
+        addedAt: new Date().toISOString(),
+      };
+      tenantServers.get(tenantId).set(guildId, item);
+      return item;
+    },
+    removeServer: async (tenantId, guildId) => {
+      tenantServers.get(tenantId)?.delete(guildId);
+    },
+    listEvents: async (tenantId) => eventsByTenant.get(tenantId) ?? [],
+    appendEvent: async (tenantId, event) => {
+      if (!eventsByTenant.has(tenantId)) eventsByTenant.set(tenantId, []);
+      const row = { ...event };
+      eventsByTenant.get(tenantId).unshift(row);
+      return row;
+    },
   };
 
   const destChannel = {
@@ -62,20 +160,34 @@ function createTestHarness() {
     members: { cache: new Map(), fetch: async () => null },
   };
 
-  const client = {
-    user: { id: "999999999999999999", tag: "JoinWatch#0001" },
-    application: { id: "999999999999999999" },
-    guilds: {
-      cache: new Map([
-        [sourceGuild.id, sourceGuild],
-        [destGuild.id, destGuild],
-      ]),
+  const clientManager = createClientManager({
+    store,
+    readyGraceMs: 50,
+    onStatusChange: (tenantId, status, message) =>
+      store.setClientStatus(tenantId, status, message),
+    clientFactory: async () => {
+      const client = new EventEmitter();
+      client.user = { id: "444444444444444444", tag: "AliceSelf#0001" };
+      client.guilds = {
+        cache: new Map([
+          [sourceGuild.id, sourceGuild],
+          [destGuild.id, destGuild],
+        ]),
+      };
+      client.channels = {
+        fetch: async (id) => (id === destChannel.id ? destChannel : null),
+      };
+      client.users = { fetch: async () => null };
+      client.login = async (token) => {
+        if (token.startsWith("bad-")) {
+          throw new Error("An invalid token was provided.");
+        }
+        client.emit("ready");
+      };
+      client.destroy = () => {};
+      return client;
     },
-    channels: {
-      fetch: async (id) => (id === destChannel.id ? destChannel : null),
-    },
-    users: { fetch: async () => null },
-  };
+  });
 
   const config = {
     discordApplicationId: "999999999999999999",
@@ -102,16 +214,14 @@ function createTestHarness() {
     },
   });
 
-  const routeStore = createRouteStore({ database });
-
   return {
     config,
-    client,
+    store,
+    clientManager,
     webAuth,
-    routeStore,
-    database,
     sentMessages,
     eventsByTenant,
+    tenantTokens,
   };
 }
 
@@ -119,10 +229,9 @@ test("dashboard browser script parses cleanly with valid JS syntax", () => {
   assert.doesNotThrow(() => new Function(dashboardClientScript()));
 });
 
-test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, and saves destinations/servers", async (context) => {
+test("multi-tenant token saving, client connection, isolation, and destination/server routing work end-to-end", async (context) => {
   const harness = createTestHarness();
   const state = {
-    discordReady: true,
     supabaseReady: true,
     lastMemberJoinAt: null,
   };
@@ -131,14 +240,14 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
     port: 0,
     state,
     config: harness.config,
-    client: harness.client,
-    routeStore: harness.routeStore,
-    database: harness.database,
+    store: harness.store,
     webAuth: harness.webAuth,
+    clientManager: harness.clientManager,
   });
-  context.after(
-    () => new Promise((resolve) => server.close(() => resolve())),
-  );
+  context.after(async () => {
+    await harness.clientManager.destroyAll();
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
   await once(server, "listening");
 
   const address = server.address();
@@ -154,17 +263,22 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
     /script-src 'nonce-/,
   );
 
+  // Beginner guide includes the step-by-step Discord user token instructions.
+  const guide = await fetch(`${baseUrl}/guide`);
+  assert.equal(guide.status, 200);
+  const guideHtml = await guide.text();
+  assert.match(guideHtml, /How to find your Discord user token/);
+
   // Unauthenticated /api/me returns 401.
   const unauthApi = await fetch(`${baseUrl}/api/me`);
   assert.equal(unauthApi.status, 401);
 
-  // Seed Alice and Bob as isolated tenants.
-  await harness.routeStore.ensureTenant({
+  await harness.store.upsertTenantProfile({
     tenantId: "444444444444444444",
     username: "alice",
     globalName: "Alice",
   });
-  await harness.routeStore.ensureTenant({
+  await harness.store.upsertTenantProfile({
     tenantId: "555555555555555555",
     username: "bob",
     globalName: "Bob",
@@ -209,16 +323,61 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
   const aliceCookiePair = `dj_session=${encodeURIComponent(parseCookies(aliceCookie.split(";")[0]).dj_session)}`;
   const bobCookiePair = `dj_session=${encodeURIComponent(parseCookies(bobCookie.split(";")[0]).dj_session)}`;
 
-  // Dashboard renders for Alice.
+  // Dashboard renders for Alice including token form.
   const dash = await fetch(`${baseUrl}/dashboard`, {
     headers: { Cookie: aliceCookiePair },
   });
   assert.equal(dash.status, 200);
   const dashHtml = await dash.text();
+  assert.match(dashHtml, /id="tokenForm"/);
+  assert.match(dashHtml, /id="discordUserToken"/);
   assert.match(dashHtml, /Monitored Source Servers/);
   assert.match(dashHtml, /Destination Private Channel/);
 
-  // Alice can list channels for Admins Server without having ManageGuild.
+  // Rejects invalid short token.
+  const shortTokenRes = await fetch(`${baseUrl}/api/me/token`, {
+    method: "POST",
+    headers: {
+      Cookie: aliceCookiePair,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ token: "too-short" }),
+  });
+  assert.equal(shortTokenRes.status, 400);
+
+  // Alice saves a valid token and connects her isolated client.
+  const saveTokenRes = await fetch(`${baseUrl}/api/me/token`, {
+    method: "POST",
+    headers: {
+      Cookie: aliceCookiePair,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ token: "alice-valid-discord-user-token-9876" }),
+  });
+  assert.equal(saveTokenRes.status, 200);
+  const saveTokenJson = await saveTokenRes.json();
+  assert.equal(saveTokenJson.ok, true);
+  assert.equal(saveTokenJson.hasToken, true);
+  assert.equal(saveTokenJson.tokenLast4, "9876");
+  assert.equal(saveTokenJson.clientStatus, "ready");
+  assert.equal(saveTokenJson.botOnline, true);
+  assert.equal(saveTokenJson.botTag, "AliceSelf#0001");
+  assert.equal(
+    harness.tenantTokens.get("444444444444444444"),
+    "alice-valid-discord-user-token-9876",
+  );
+  // Raw token is never returned to browser.
+  assert.equal(JSON.stringify(saveTokenJson).includes("alice-valid-discord"), false);
+
+  // Alice lists guilds and channels from her connected client.
+  const serversRes = await fetch(`${baseUrl}/api/me/servers`, {
+    headers: { Cookie: aliceCookiePair },
+  });
+  assert.equal(serversRes.status, 200);
+  const serversJson = await serversRes.json();
+  assert.equal(serversJson.destinationCandidates.length, 2);
+  assert.equal(serversJson.availableToMonitor.length, 2);
+
   const channelsRes = await fetch(
     `${baseUrl}/api/me/guilds/222222222222222222/channels`,
     { headers: { Cookie: aliceCookiePair } },
@@ -255,6 +414,9 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
     }),
   });
   assert.equal(saveDest.status, 200);
+  const saveDestJson = await saveDest.json();
+  assert.equal(saveDestJson.tenant.destinationGuildName, "Admins Server");
+  assert.equal(saveDestJson.tenant.destinationChannelName, "admins-private");
 
   const addServer = await fetch(`${baseUrl}/api/me/servers`, {
     method: "POST",
@@ -280,11 +442,13 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
   assert.equal(harness.sentMessages.length, 1);
   assert.match(harness.sentMessages[0].content, /<@444444444444444444>/);
 
-  // Tenant isolation check: Bob sees 0 monitored servers and 0 events from Alice.
+  // Tenant isolation check: Bob sees 0 monitored servers, no token, and 0 events from Alice.
   const bobMe = await fetch(`${baseUrl}/api/me`, {
     headers: { Cookie: bobCookiePair },
   });
   const bobMeJson = await bobMe.json();
+  assert.equal(bobMeJson.hasToken, false);
+  assert.equal(bobMeJson.botOnline, false);
   assert.equal(bobMeJson.tenant.monitoredServers.length, 0);
   assert.equal(bobMeJson.tenant.destinationChannelId, null);
 
@@ -296,5 +460,21 @@ test("multi-tenant web UI serves Lights-MD layout, enforces tenant isolation, an
   const aliceEvents = await fetch(`${baseUrl}/api/me/events`, {
     headers: { Cookie: aliceCookiePair },
   });
-  assert.equal((await aliceEvents.json()).events.length, 1);
+  assert.equal((await aliceEvents.json()).events.length, 2);
+
+  // Alice clears her token and stops her client.
+  const clearTokenRes = await fetch(`${baseUrl}/api/me/token`, {
+    method: "POST",
+    headers: {
+      Cookie: aliceCookiePair,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ clear: true }),
+  });
+  assert.equal(clearTokenRes.status, 200);
+  const clearJson = await clearTokenRes.json();
+  assert.equal(clearJson.hasToken, false);
+  assert.equal(clearJson.clientStatus, "offline");
+  assert.equal(harness.tenantTokens.has("444444444444444444"), false);
+  assert.equal(harness.clientManager.getClient("444444444444444444"), null);
 });
