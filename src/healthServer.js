@@ -1,6 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { notifyAdmin } from "./discordNotification.js";
 import { resolveRequestBaseUrl } from "./webAuth.js";
 import {
   renderDashboardPage,
@@ -30,7 +29,6 @@ function sendHtml(response, statusCode, html, nonce, extraHeaders = {}) {
     "base-uri 'none'",
     "frame-ancestors 'none'",
   ].join("; ");
-
   response.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Content-Length": Buffer.byteLength(html),
@@ -47,237 +45,101 @@ function sendHtml(response, statusCode, html, nonce, extraHeaders = {}) {
   response.end(html);
 }
 
-function redirect(response, location, cookies = [], extraHeaders = {}) {
-  const headers = {
-    Location: location,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    ...extraHeaders,
-  };
-  if (cookies.length > 0) {
-    headers["Set-Cookie"] = cookies;
+function redirect(response, location, cookies = []) {
+  const headers = { Location: location, "Cache-Control": "no-store" };
+  if (cookies.length) {
+    headers["Set-Cookie"] = cookies.length === 1 ? cookies[0] : cookies;
   }
   response.writeHead(302, headers);
   response.end();
 }
 
-async function readJsonBody(request, maxBytes = 65_536) {
-  const chunks = [];
-  let total = 0;
-
-  for await (const chunk of request) {
-    total += chunk.length;
-    if (total > maxBytes) {
-      throw new Error("Request body too large.");
-    }
-    chunks.push(chunk);
-  }
-
-  if (chunks.length === 0) return {};
-  const text = Buffer.concat(chunks).toString("utf8").trim();
-  if (!text) return {};
-  return JSON.parse(text);
-}
-
-function isMutatingMethod(method) {
-  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
-}
-
-function passesFetchMetadata(request) {
-  const site = String(request.headers["sec-fetch-site"] ?? "").toLowerCase();
-  if (!site) return true;
-  return site === "same-origin" || site === "same-site" || site === "none";
-}
-
-export function buildHourlyBuckets(events, now = new Date()) {
-  const buckets = [];
-  const hourMs = 3_600_000;
-  const cutoff = now.getTime() - 24 * hourMs;
-
-  for (let index = 0; index < 24; index += 1) {
-    const slot = new Date(cutoff + index * hourMs);
-    buckets.push({
-      key: String(index),
-      label: `${String(slot.getHours()).padStart(2, "0")}:${String(slot.getMinutes()).padStart(2, "0")}`,
-      count: 0,
+function readBody(request, limit = 1_000_000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    request.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error("Body too large"));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
-  }
-
-  let joinsLast24h = 0;
-
-  for (const event of events ?? []) {
-    const joinedAt = new Date(event.joined_at).getTime();
-    if (!Number.isFinite(joinedAt) || joinedAt < cutoff || joinedAt > now.getTime()) {
-      continue;
-    }
-
-    joinsLast24h += 1;
-    const index = Math.min(23, Math.floor((joinedAt - cutoff) / hourMs));
-    buckets[index].count += 1;
-  }
-
-  return { hourlyBuckets: buckets, joinsLast24h };
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
 }
 
-function describeChannelType(channel) {
-  const type = String(channel?.type ?? "");
-  switch (type) {
-    case "GUILD_NEWS":
-      return "Announcement";
-    case "GUILD_PUBLIC_THREAD":
-      return "Public thread";
-    case "GUILD_PRIVATE_THREAD":
-      return "Private thread";
-    default:
-      return "Text channel";
+function parseJsonBody(raw) {
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
   }
 }
 
-async function listGuildTextChannels(guild) {
-  if (!guild) return [];
-
-  let rawChannels = [];
-  if (guild.channels?.cache?.size > 0) {
-    rawChannels = [...guild.channels.cache.values()];
-  } else if (typeof guild.channels?.fetch === "function") {
-    const fetched = await guild.channels.fetch().catch(() => null);
-    if (fetched && typeof fetched.values === "function") {
-      rawChannels = [...fetched.values()];
-    }
-  }
-
-  return rawChannels
-    .filter(
-      (channel) =>
-        channel &&
-        channel.isTextBased?.() &&
-        !channel.isDMBased?.() &&
-        typeof channel.send === "function",
-    )
-    .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
-    .map((channel) => ({
-      id: channel.id,
-      name: channel.name ?? channel.id,
-      typeLabel: describeChannelType(channel),
-    }));
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function startHealthServer({
   port,
   state,
-  config = null,
-  client = null,
-  routeStore = null,
-  database = null,
-  webAuth = null,
-  memberMonitor = null,
+  config,
+  store,
+  webAuth,
+  clientManager,
 }) {
   const server = createServer((request, response) => {
     void handleRequest(request, response).catch((error) => {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(`HTTP request error: ${msg}`);
+      console.error("Request error:", error);
       if (!response.headersSent) {
-        sendJson(response, 500, { error: "Internal server error." });
+        sendJson(response, 500, { error: "Internal server error" });
       }
     });
   });
 
-  async function requireAuthenticatedSession(request, response) {
-    if (!webAuth || !routeStore) {
-      sendJson(response, 503, { error: "Web workspace is not enabled." });
-      return null;
-    }
-
-    const session = webAuth.readSession(request);
-    if (!session) {
-      sendJson(response, 401, { error: "Authentication required." });
-      return null;
-    }
-
-    if (!routeStore.isHydrated()) {
-      await routeStore.refresh().catch(() => {});
-    }
-
-    let tenant = routeStore.getTenant(session.userId);
-    if (!tenant) {
-      tenant = await routeStore.ensureTenant({
-        tenantId: session.userId,
-        username: session.username,
-        globalName: session.globalName,
-        avatarUrl: session.avatarUrl,
-      });
-    }
-
-    return { session, tenant };
-  }
-
   async function handleRequest(request, response) {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = new URL(
+      request.url || "/",
+      `http://${request.headers.host || "localhost"}`,
+    );
     const pathname = url.pathname;
-    const method = request.method ?? "GET";
+    const method = (request.method || "GET").toUpperCase();
+    const nonce = randomBytes(16).toString("base64");
+    const session = webAuth.readSession(request);
 
     if (pathname === "/health") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(response, 405, { status: "method_not_allowed" });
-        return;
-      }
       sendJson(response, 200, {
         status: "ok",
-        discordReady: state.discordReady,
-        supabaseReady: state.supabaseReady,
-        lastMemberJoinAt: state.lastMemberJoinAt,
+        uptime: process.uptime(),
+        supabaseReady: Boolean(state.supabaseReady),
+        clients: clientManager.listStatuses(),
       });
       return;
     }
 
     if (pathname === "/ready") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(response, 405, { status: "method_not_allowed" });
-        return;
-      }
-      const ready = state.discordReady && state.supabaseReady;
+      const ready = Boolean(state.supabaseReady);
       sendJson(response, ready ? 200 : 503, {
         status: ready ? "ready" : "not_ready",
-        discordReady: state.discordReady,
-        supabaseReady: state.supabaseReady,
+        supabaseReady: Boolean(state.supabaseReady),
       });
       return;
     }
 
-    if (!webAuth || !routeStore) {
-      sendJson(response, 404, { status: "not_found" });
-      return;
-    }
-
-    response.setHeader("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site");
-
-    if (pathname.startsWith("/api/") && isMutatingMethod(method)) {
-      if (!passesFetchMetadata(request)) {
-        sendJson(response, 403, { error: "Cross-site mutation rejected." });
-        return;
-      }
-    }
-
-    // ── HTML Pages ────────────────────────────────────────────────────────────
     if (pathname === "/" && method === "GET") {
-      const session = webAuth.readSession(request);
-      if (session) {
+      if (session?.userId) {
         redirect(response, "/dashboard");
         return;
       }
-
-      const nonce = randomBytes(16).toString("base64");
-      let inviteUrl = null;
-      try {
-        inviteUrl = webAuth.buildBotInviteUrl({ request, client });
-      } catch {
-        inviteUrl = null;
-      }
-
       const html = renderLandingPage({
-        oauthConfigured: webAuth.isOAuthConfigured(client),
-        inviteUrl,
-        authError: url.searchParams.get("error") ?? "",
+        oauthConfigured: webAuth.isOAuthConfigured(),
+        inviteUrl: null,
+        authError: url.searchParams.get("error") || "",
         nonce,
       });
       sendHtml(response, 200, html, nonce);
@@ -285,633 +147,357 @@ export function startHealthServer({
     }
 
     if (pathname === "/guide" && method === "GET") {
-      const session = webAuth.readSession(request);
-      const nonce = randomBytes(16).toString("base64");
-      sendHtml(
-        response,
-        200,
-        renderGuidePage({ signedIn: Boolean(session), nonce }),
-        nonce,
-      );
-      return;
-    }
-
-    if (pathname === "/dashboard" && method === "GET") {
-      const session = webAuth.readSession(request);
-      if (!session) {
-        redirect(response, "/");
-        return;
-      }
-
-      if (!routeStore.isHydrated()) {
-        await routeStore.refresh().catch(() => {});
-      }
-
-      const tenant =
-        routeStore.getTenant(session.userId) ??
-        (await routeStore.ensureTenant({
-          tenantId: session.userId,
-          username: session.username,
-          globalName: session.globalName,
-          avatarUrl: session.avatarUrl,
-        }));
-
-      const nonce = randomBytes(16).toString("base64");
-      const html = renderDashboardPage({
-        tenant,
-        botOnline: state.discordReady,
+      const html = renderGuidePage({
+        signedIn: Boolean(session?.userId),
         nonce,
       });
       sendHtml(response, 200, html, nonce);
       return;
     }
 
-    // ── OAuth2 Routes ─────────────────────────────────────────────────────────
     if (pathname === "/auth/login" && method === "GET") {
-      if (!webAuth.isOAuthConfigured(client)) {
+      try {
+        const { rawState, cookieHeader } = webAuth.createStateCookie(
+          "login",
+          request,
+        );
+        const authorizeUrl = webAuth.buildAuthorizeUrl({
+          request,
+          stateCookieValue: rawState,
+        });
+        redirect(response, authorizeUrl, [cookieHeader]);
+      } catch (err) {
         redirect(
           response,
-          "/?error=Discord+OAuth2+is+not+configured+yet.+Set+DISCORD_APPLICATION_ID+and+DISCORD_CLIENT_SECRET.",
+          "/?error=" + encodeURIComponent(errorMessage(err)),
         );
-        return;
       }
-
-      const { rawState, cookieHeader } = webAuth.createStateCookie(
-        "login",
-        request,
-      );
-      const authorizeUrl = webAuth.buildAuthorizeUrl({
-        request,
-        client,
-        stateCookieValue: rawState,
-      });
-      redirect(response, authorizeUrl, [cookieHeader]);
-      return;
-    }
-
-    if (pathname === "/auth/bot-invite" && method === "GET") {
-      const guildId = url.searchParams.get("guild_id");
-      const cookies = [];
-      let stateValue = null;
-
-      if (webAuth.isOAuthConfigured(client)) {
-        const stateCookie = webAuth.createStateCookie("invite", request);
-        stateValue = stateCookie.rawState;
-        cookies.push(stateCookie.cookieHeader);
-      }
-
-      const inviteUrl = webAuth.buildBotInviteUrl({
-        request,
-        client,
-        guildId,
-        state: stateValue,
-      });
-      redirect(response, inviteUrl, cookies);
       return;
     }
 
     if (pathname === "/auth/callback" && method === "GET") {
-      const oauthError = url.searchParams.get("error");
-      if (oauthError) {
-        redirect(
-          response,
-          `/?error=${encodeURIComponent(url.searchParams.get("error_description") || oauthError)}`,
-        );
-        return;
-      }
-
-      const stateResult = webAuth.verifyStateCookie(
-        request,
-        url.searchParams.get("state"),
-      );
-      if (!stateResult) {
-        redirect(
-          response,
-          "/?error=Invalid+or+expired+Discord+sign-in+session.+Please+try+again.",
-        );
-        return;
-      }
-
       const code = url.searchParams.get("code");
-      const baseUrl = resolveRequestBaseUrl(request, config);
-      let session = webAuth.readSession(request);
-      const setCookies = [stateResult.clearStateCookieHeader];
-
-      if (code) {
+      const incomingState = url.searchParams.get("state");
+      const verified = webAuth.verifyStateCookie(request, incomingState);
+      if (!code || !verified) {
+        redirect(
+          response,
+          "/?error=" + encodeURIComponent("Invalid or expired sign-in state."),
+        );
+        return;
+      }
+      try {
+        const baseUrl = resolveRequestBaseUrl(request, config);
         const tokenData = await webAuth.exchangeCode({
           code,
           redirectUri: `${baseUrl}/auth/callback`,
-          client,
         });
-        const profile = await webAuth.fetchDiscordProfile(tokenData.access_token);
-        const created = webAuth.createSessionCookie(
+        const profile = await webAuth.fetchDiscordProfile(
+          tokenData.access_token,
+        );
+        await store.upsertTenantProfile({
+          tenantId: profile.userId,
+          username: profile.username,
+          globalName: profile.globalName,
+          avatarUrl: profile.avatarUrl,
+        });
+        const { cookieHeader } = webAuth.createSessionCookie(
           {
-            ...profile,
+            userId: profile.userId,
+            username: profile.username,
+            globalName: profile.globalName,
+            avatarUrl: profile.avatarUrl,
             accessToken: tokenData.access_token,
           },
           request,
         );
-        session = created.session;
-        setCookies.push(created.cookieHeader);
-      }
-
-      if (!session) {
-        redirect(response, "/?error=Sign-in+did+not+return+a+session.", setCookies);
-        return;
-      }
-
-      if (!routeStore.isHydrated()) {
-        await routeStore.refresh().catch(() => {});
-      }
-
-      await routeStore.ensureTenant({
-        tenantId: session.userId,
-        username: session.username,
-        globalName: session.globalName,
-        avatarUrl: session.avatarUrl,
-      });
-
-      const addedGuildId = url.searchParams.get("guild_id");
-      if (addedGuildId && SNOWFLAKE_PATTERN.test(addedGuildId)) {
-        let userGuilds = [];
-        try {
-          userGuilds = await webAuth.fetchUserGuilds(session, {
-            forceRefresh: true,
-          });
-        } catch {
-          userGuilds = [];
-        }
-
-        const matchedUserGuild = userGuilds.find((g) => g.id === addedGuildId);
-        const liveGuild = client?.guilds?.cache?.get?.(addedGuildId);
-        const guildName =
-          liveGuild?.name ?? matchedUserGuild?.name ?? `Server ${addedGuildId}`;
-
-        const addResult = await routeStore.addTenantServer(session.userId, {
-          guildId: addedGuildId,
-          guildName,
-        });
-
-        if (liveGuild) {
-          memberMonitor?.subscribeGuild?.(liveGuild);
-        }
-
-        let notice = `Bot added to ${guildName}.`;
-        if (addResult.status === "added") {
-          notice = `Bot added and now monitoring ${guildName} (${addResult.count}/${addResult.maxSourceServers}).`;
-        } else if (addResult.status === "capacity_full") {
-          notice = `Bot added to ${guildName}, but your ${addResult.maxSourceServers}-server monitoring limit is full.`;
-        }
-
+        redirect(response, "/dashboard", [
+          cookieHeader,
+          verified.clearStateCookieHeader,
+        ]);
+      } catch (err) {
         redirect(
           response,
-          `/dashboard?added_guild=${encodeURIComponent(addedGuildId)}&notice=${encodeURIComponent(notice)}#servers`,
-          setCookies,
+          "/?error=" + encodeURIComponent(errorMessage(err)),
         );
-        return;
       }
-
-      redirect(response, "/dashboard", setCookies);
       return;
     }
 
-    if (pathname === "/auth/logout" && (method === "POST" || method === "GET")) {
-      const clearHeaders = webAuth.clearSessionCookies(request);
-      redirect(response, "/", clearHeaders, {
-        "Clear-Site-Data": '"cookies", "storage", "cache"',
-      });
+    if (
+      pathname === "/auth/logout" &&
+      (method === "GET" || method === "POST")
+    ) {
+      const cookies = webAuth.clearSessionCookies(request);
+      redirect(response, "/", cookies);
       return;
     }
 
-    // ── Authenticated Multi-Tenant JSON API ───────────────────────────────────
-    if (pathname === "/api/me" && method === "GET") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      let events = [];
-      if (database?.listMemberEventsForTenant) {
-        events = await database
-          .listMemberEventsForTenant(auth.tenant.tenantId, { limit: 200 })
-          .catch(() => []);
-      }
-
-      const { hourlyBuckets, joinsLast24h } = buildHourlyBuckets(events);
-      sendJson(response, 200, {
-        tenant: auth.tenant,
-        botOnline: state.discordReady,
-        botTag: client?.user?.tag ?? null,
-        joinsLast24h,
-        hourlyBuckets,
-      });
-      return;
-    }
-
-    if (pathname === "/api/me/servers" && method === "GET") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const forceRefresh = url.searchParams.get("refresh") === "1";
-      let userGuilds;
-      try {
-        userGuilds = await webAuth.fetchUserGuilds(auth.session, {
-          forceRefresh,
-        });
-      } catch (error) {
-        const status = error.statusCode === 401 ? 401 : 502;
-        sendJson(response, status, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+    if (pathname === "/dashboard" && method === "GET") {
+      if (!session?.userId) {
+        redirect(response, "/");
         return;
       }
-
-      const monitoredIds = new Set(
-        auth.tenant.monitoredServers.map((s) => s.guildId),
-      );
-      const userGuildMap = new Map(userGuilds.map((g) => [g.id, g]));
-
-      const monitored = auth.tenant.monitoredServers.map((saved) => {
-        const userGuild = userGuildMap.get(saved.guildId);
-        const liveGuild = client?.guilds?.cache?.get?.(saved.guildId);
-        return {
-          id: saved.guildId,
-          name: liveGuild?.name ?? userGuild?.name ?? saved.guildName,
-          iconUrl: userGuild?.iconUrl ?? null,
-          botPresent: Boolean(liveGuild),
-        };
-      });
-
-      const availableToMonitor = [];
-      const needsBotInvite = [];
-      const destinationCandidates = [];
-
-      for (const g of userGuilds) {
-        const botPresent = Boolean(client?.guilds?.cache?.has?.(g.id));
-        if (botPresent) {
-          destinationCandidates.push({
-            id: g.id,
-            name: client?.guilds?.cache?.get?.(g.id)?.name ?? g.name,
-            iconUrl: g.iconUrl,
-          });
-
-          const isExcludedDest =
-            !auth.tenant.monitorDestinationServer &&
-            auth.tenant.destinationGuildId === g.id;
-          if (!monitoredIds.has(g.id) && !isExcludedDest) {
-            availableToMonitor.push({
-              id: g.id,
-              name: client?.guilds?.cache?.get?.(g.id)?.name ?? g.name,
-              iconUrl: g.iconUrl,
-            });
-          }
-        } else {
-          needsBotInvite.push(g);
-        }
-      }
-
-      sendJson(response, 200, {
-        monitored,
-        availableToMonitor,
-        needsBotInvite,
-        destinationCandidates,
-      });
-      return;
-    }
-
-    const channelsMatch = /^\/api\/me\/guilds\/(\d{17,20})\/channels$/.exec(
-      pathname,
-    );
-    if (channelsMatch && method === "GET") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const guildId = channelsMatch[1];
-      let userGuilds;
-      try {
-        userGuilds = await webAuth.fetchUserGuilds(auth.session);
-      } catch (error) {
-        sendJson(response, error.statusCode === 401 ? 401 : 502, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-
-      if (!userGuilds.some((g) => g.id === guildId)) {
-        sendJson(response, 403, {
-          error: "You do not belong to that Discord server.",
-        });
-        return;
-      }
-
-      const liveGuild = client?.guilds?.cache?.get?.(guildId);
-      if (!liveGuild) {
-        sendJson(response, 404, {
-          error: "The bot is not in that server yet.",
-        });
-        return;
-      }
-
-      const channels = await listGuildTextChannels(liveGuild);
-      sendJson(response, 200, { channels });
-      return;
-    }
-
-    if (pathname === "/api/me/destination" && method === "POST") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const body = await readJsonBody(request);
-      const destinationGuildId = String(body.destinationGuildId ?? "").trim();
-      const destinationChannelId = String(
-        body.destinationChannelId ?? "",
-      ).trim();
-      const adminDmUserId = body.adminDmUserId
-        ? String(body.adminDmUserId).trim()
-        : null;
-
-      if (
-        !SNOWFLAKE_PATTERN.test(destinationGuildId) ||
-        !SNOWFLAKE_PATTERN.test(destinationChannelId)
-      ) {
-        sendJson(response, 400, {
-          error: "Choose both a valid destination server and private channel.",
-        });
-        return;
-      }
-
-      if (adminDmUserId && !SNOWFLAKE_PATTERN.test(adminDmUserId)) {
-        sendJson(response, 400, {
-          error: "Backup Admin DM User ID must be a 17-20 digit Discord ID.",
-        });
-        return;
-      }
-
-      let userGuilds;
-      try {
-        userGuilds = await webAuth.fetchUserGuilds(auth.session);
-      } catch (error) {
-        sendJson(response, error.statusCode === 401 ? 401 : 502, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-
-      if (!userGuilds.some((g) => g.id === destinationGuildId)) {
-        sendJson(response, 403, {
-          error: "You must belong to the destination server.",
-        });
-        return;
-      }
-
-      const liveGuild = client?.guilds?.cache?.get?.(destinationGuildId);
-      if (!liveGuild) {
-        sendJson(response, 404, {
-          error: "Add the bot to that destination server first.",
-        });
-        return;
-      }
-
-      const channel = await client?.channels
-        ?.fetch?.(destinationChannelId)
-        .catch(() => null);
-      if (
-        !channel ||
-        channel.guildId !== destinationGuildId ||
-        !channel.isTextBased?.()
-      ) {
-        sendJson(response, 400, {
-          error:
-            "That channel was not found inside the selected destination server.",
-        });
-        return;
-      }
-
-      const updated = await routeStore.updateTenantSettings(
-        auth.tenant.tenantId,
-        {
-          destinationGuildId: liveGuild.id,
-          destinationGuildName: liveGuild.name,
-          destinationChannelId: channel.id,
-          destinationChannelName: channel.name ?? channel.id,
-          adminDmUserId,
-        },
-      );
-
-      sendJson(response, 200, { tenant: updated });
-      return;
-    }
-
-    if (pathname === "/api/me/servers" && method === "POST") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const body = await readJsonBody(request);
-      const guildId = String(body.guildId ?? "").trim();
-      if (!SNOWFLAKE_PATTERN.test(guildId)) {
-        sendJson(response, 400, { error: "Invalid Discord server ID." });
-        return;
-      }
-
-      let userGuilds;
-      try {
-        userGuilds = await webAuth.fetchUserGuilds(auth.session);
-      } catch (error) {
-        sendJson(response, error.statusCode === 401 ? 401 : 502, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-
-      const userGuild = userGuilds.find((g) => g.id === guildId);
-      if (!userGuild) {
-        sendJson(response, 403, {
-          error: "You must be a member of that server to monitor it.",
-        });
-        return;
-      }
-
-      const liveGuild = client?.guilds?.cache?.get?.(guildId);
-      if (!liveGuild) {
-        sendJson(response, 404, {
-          error: "Add the bot to that server before monitoring it.",
-        });
-        return;
-      }
-
-      const result = await routeStore.addTenantServer(auth.tenant.tenantId, {
-        guildId: liveGuild.id,
-        guildName: liveGuild.name ?? userGuild.name,
-      });
-
-      if (result.status === "capacity_full") {
-        sendJson(response, 409, {
-          error: `You reached the maximum limit of ${result.maxSourceServers} monitored servers.`,
-        });
-        return;
-      }
-
-      if (result.status === "ignored_destination") {
-        sendJson(response, 400, {
-          error:
-            "That is your destination server. Enable self-monitoring in Settings if you want to monitor it too.",
-        });
-        return;
-      }
-
-      memberMonitor?.subscribeGuild?.(liveGuild);
-
-      sendJson(response, 200, result);
-      return;
-    }
-
-    const removeServerMatch = /^\/api\/me\/servers\/(\d{17,20})$/.exec(pathname);
-    if (removeServerMatch && method === "DELETE") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const guildId = removeServerMatch[1];
-      const result = await routeStore.removeTenantServer(
-        auth.tenant.tenantId,
-        guildId,
-      );
-      sendJson(response, 200, result);
-      return;
-    }
-
-    if (pathname === "/api/me/settings" && method === "POST") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const body = await readJsonBody(request);
-      const adminDmUserId = Object.hasOwn(body, "adminDmUserId")
-        ? body.adminDmUserId
-          ? String(body.adminDmUserId).trim()
-          : null
-        : auth.tenant.adminDmUserId;
-      if (adminDmUserId && !SNOWFLAKE_PATTERN.test(adminDmUserId)) {
-        sendJson(response, 400, {
-          error: "Backup Admin DM User ID must be a 17-20 digit Discord ID.",
-        });
-        return;
-      }
-
-      const updated = await routeStore.updateTenantSettings(
-        auth.tenant.tenantId,
-        {
-          ignoreBots:
-            typeof body.ignoreBots === "boolean"
-              ? body.ignoreBots
-              : auth.tenant.ignoreBots,
-          monitorDestinationServer:
-            typeof body.monitorDestinationServer === "boolean"
-              ? body.monitorDestinationServer
-              : auth.tenant.monitorDestinationServer,
-          adminDmUserId,
-        },
-      );
-
-      sendJson(response, 200, { tenant: updated });
-      return;
-    }
-
-    if (pathname === "/api/me/events" && method === "GET") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const events = database?.listMemberEventsForTenant
-        ? await database
-            .listMemberEventsForTenant(auth.tenant.tenantId, { limit: 100 })
-            .catch(() => [])
-        : [];
-      sendJson(response, 200, { events });
-      return;
-    }
-
-    if (pathname === "/api/me/test" && method === "POST") {
-      const auth = await requireAuthenticatedSession(request, response);
-      if (!auth) return;
-
-      const t = auth.tenant;
-      if (!t.destinationChannelId && !t.adminDmUserId) {
-        sendJson(response, 400, {
-          error: "Choose a destination private channel or Admin DM first.",
-        });
-        return;
-      }
-
-      const sampleServer =
-        t.monitoredServers[0] ??
-        (t.destinationGuildId
-          ? { guildId: t.destinationGuildId, guildName: t.destinationGuildName }
-          : null);
-      const liveGuild =
-        (sampleServer && client?.guilds?.cache?.get?.(sampleServer.guildId)) ??
-        {
-          id: sampleServer?.guildId ?? t.destinationGuildId ?? "000000000000000000",
-          name: sampleServer?.guildName ?? "Sample Server",
-          ownerId: null,
-          memberCount: 1,
-        };
-
-      const fetchedMember = await liveGuild.members
-        ?.fetch?.(auth.session.userId)
-        .catch(() => null);
-      const sampleMember = fetchedMember ?? {
-        displayName: auth.session.globalName || auth.session.username,
-        guild: liveGuild,
-        user: {
-          id: auth.session.userId,
-          username: auth.session.username,
-          discriminator: "0",
-          bot: false,
-          createdAt: new Date(),
-          displayAvatarURL: () => auth.session.avatarUrl,
-        },
-        permissions: { has: () => false },
-        roles: { cache: new Map() },
+      const tenantRow = await store.getTenant(session.userId);
+      const servers = await store.getServers(session.userId);
+      const runtime = clientManager.getStatus(session.userId);
+      const tenant = {
+        destinationChannelName: tenantRow?.destinationChannelName,
+        destinationGuildName: tenantRow?.destinationGuildName,
+        destinationGuildId: tenantRow?.destinationGuildId,
+        destinationChannelId: tenantRow?.destinationChannelId,
+        maxSourceServers:
+          tenantRow?.maxSourceServers || config.maxSourceServers,
+        monitoredServers: servers.map((s) => ({
+          id: s.guildId,
+          name: s.guildName,
+        })),
       };
-
-      const delivery = await notifyAdmin({
-        client,
-        member: sampleMember,
-        config,
-        destinations: {
-          channels: t.destinationChannelId
-            ? [
-                {
-                  channelId: t.destinationChannelId,
-                  destinationGuildId: t.destinationGuildId,
-                  routeId: null,
-                  source: "tenant",
-                },
-              ]
-            : [],
-          dmUsers: t.adminDmUserId
-            ? [
-                {
-                  userId: t.adminDmUserId,
-                  routeId: null,
-                  source: "tenant",
-                },
-              ]
-            : [],
-        },
-        eventId: randomUUID(),
-        joinedAt: new Date(),
-        isTest: true,
+      let html = renderDashboardPage({
+        tenant,
+        botOnline: runtime.ready,
+        nonce,
       });
+      html = html
+        .replaceAll("Self-Bot Online", "Client Online")
+        .replaceAll("Self-Bot", "Client");
+      sendHtml(response, 200, html, nonce);
+      return;
+    }
 
-      if (delivery.errors.length > 0 && !delivery.adminChannelMessageSent && !delivery.adminDmSent) {
-        sendJson(response, 502, {
-          error: delivery.errors.map((e) => e.message).join("; "),
-          delivery,
+    if (pathname.startsWith("/api/")) {
+      if (!session?.userId) {
+        sendJson(response, 401, { error: "Unauthorized" });
+        return;
+      }
+      const tenantId = session.userId;
+
+      if (pathname === "/api/me" && method === "GET") {
+        const tenantRow = await store.getTenant(tenantId);
+        const servers = await store.getServers(tenantId);
+        const events = await store.listEvents(tenantId, { limit: 200 });
+        const runtime = clientManager.getStatus(tenantId);
+        const now = Date.now();
+        const dayAgo = now - 24 * 60 * 60 * 1000;
+        const recent = events.filter(
+          (e) => new Date(e.joined_at).getTime() >= dayAgo,
+        );
+        const hourlyBuckets = Array.from({ length: 24 }, () => 0);
+        for (const e of recent) {
+          const h = Math.floor(
+            (now - new Date(e.joined_at).getTime()) / 3_600_000,
+          );
+          if (h >= 0 && h < 24) hourlyBuckets[23 - h] += 1;
+        }
+        sendJson(response, 200, {
+          user: {
+            id: session.userId,
+            username: session.username,
+            global_name: session.globalName,
+            avatar_url: session.avatarUrl,
+          },
+          tenant: {
+            ...tenantRow,
+            monitoredServers: servers.map((s) => ({
+              id: s.guildId,
+              name: s.guildName,
+            })),
+          },
+          botOnline: runtime.ready,
+          botTag: runtime.tag || null,
+          clientStatus: runtime.status,
+          hasToken: Boolean(tenantRow?.hasToken),
+          tokenLast4: tenantRow?.tokenLast4 || null,
+          joinsLast24h: recent.length,
+          hourlyBuckets,
+          maxSourceServers: config.maxSourceServers,
         });
         return;
       }
 
-      sendJson(response, 200, {
-        summary: "Test alert delivered to your destination!",
-        delivery,
-      });
+      if (pathname === "/api/me/token" && method === "POST") {
+        const raw = await readBody(request);
+        const body = parseJsonBody(raw) || {};
+        if (body.clear || body.token === null || body.token === "") {
+          await clientManager.stopClient(tenantId);
+          const tenant = await store.clearUserToken(tenantId);
+          sendJson(response, 200, { ok: true, hasToken: false, tenant });
+          return;
+        }
+        const token = String(body.token || "").trim();
+        try {
+          const tenant = await store.saveUserToken(tenantId, token);
+          try {
+            await clientManager.startClient(tenantId, token);
+          } catch (startErr) {
+            sendJson(response, 200, {
+              ok: true,
+              hasToken: true,
+              tokenLast4: tenant.tokenLast4,
+              clientError: errorMessage(startErr),
+              clientStatus: "error",
+            });
+            return;
+          }
+          const runtime = clientManager.getStatus(tenantId);
+          sendJson(response, 200, {
+            ok: true,
+            hasToken: true,
+            tokenLast4: tenant.tokenLast4,
+            clientStatus: runtime.status,
+            botTag: runtime.tag,
+          });
+        } catch (err) {
+          sendJson(response, 400, { error: errorMessage(err) });
+        }
+        return;
+      }
+
+      if (pathname === "/api/me/servers" && method === "GET") {
+        const servers = await store.getServers(tenantId);
+        sendJson(response, 200, {
+          servers: servers.map((s) => ({
+            id: s.guildId,
+            name: s.guildName,
+            added_at: s.addedAt,
+          })),
+        });
+        return;
+      }
+
+      if (pathname === "/api/me/servers" && method === "POST") {
+        const raw = await readBody(request);
+        const body = parseJsonBody(raw) || {};
+        const guildId = String(body.guildId || body.guild_id || "").trim();
+        const guildName = String(
+          body.guildName || body.guild_name || body.name || guildId,
+        ).trim();
+        if (!guildId) {
+          sendJson(response, 400, { error: "guildId required" });
+          return;
+        }
+        try {
+          if (body.remove || body.action === "remove") {
+            await store.removeServer(tenantId, guildId);
+            sendJson(response, 200, { ok: true, removed: guildId });
+            return;
+          }
+          const server = await store.addServer(tenantId, { guildId, guildName });
+          sendJson(response, 200, {
+            server: {
+              id: server.guildId,
+              name: server.guildName,
+              added_at: server.addedAt,
+            },
+          });
+        } catch (err) {
+          sendJson(response, 400, { error: errorMessage(err) });
+        }
+        return;
+      }
+
+      if (pathname.startsWith("/api/me/servers/") && method === "DELETE") {
+        const guildId = decodeURIComponent(
+          pathname.slice("/api/me/servers/".length),
+        );
+        await store.removeServer(tenantId, guildId);
+        sendJson(response, 200, { ok: true, removed: guildId });
+        return;
+      }
+
+      if (pathname === "/api/me/guilds" && method === "GET") {
+        try {
+          const guilds = await webAuth.fetchUserGuilds(session, {
+            forceRefresh: url.searchParams.get("refresh") === "1",
+          });
+          const monitored = await store.getServers(tenantId);
+          const monIds = new Set(monitored.map((s) => s.guildId));
+          sendJson(response, 200, {
+            guilds,
+            available: guilds.filter((g) => !monIds.has(g.id)),
+            monitored: monitored.map((s) => ({
+              id: s.guildId,
+              name: s.guildName,
+            })),
+          });
+        } catch (err) {
+          sendJson(response, err.statusCode || 400, {
+            error: errorMessage(err),
+          });
+        }
+        return;
+      }
+
+      if (pathname === "/api/me/destination" && method === "POST") {
+        const raw = await readBody(request);
+        const body = parseJsonBody(raw) || {};
+        const updated = await store.setDestination(tenantId, {
+          destinationGuildId:
+            body.destinationGuildId || body.destination_guild_id || null,
+          destinationGuildName:
+            body.destinationGuildName || body.destination_guild_name || null,
+          destinationChannelId:
+            body.destinationChannelId || body.destination_channel_id || null,
+          destinationChannelName:
+            body.destinationChannelName || body.destination_channel_name || null,
+          adminDmUserId: body.adminDmUserId || body.admin_dm_user_id || null,
+        });
+        sendJson(response, 200, { tenant: updated });
+        return;
+      }
+
+      if (pathname === "/api/me/settings" && method === "POST") {
+        const raw = await readBody(request);
+        const body = parseJsonBody(raw) || {};
+        const updated = await store.updateSettings(tenantId, {
+          monitorDestinationServer: body.monitor_destination_server,
+          ignoreBots: body.ignore_bots,
+        });
+        sendJson(response, 200, { tenant: updated });
+        return;
+      }
+
+      if (pathname === "/api/me/events" && method === "GET") {
+        const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+        const query =
+          url.searchParams.get("q") || url.searchParams.get("query") || "";
+        const events = await store.listEvents(tenantId, { limit, query });
+        sendJson(response, 200, {
+          events: events.map((e) => ({
+            ...e,
+            display_name: e.display_name || e.username,
+            is_admin: Boolean(e.is_admin),
+            is_guild_owner: Boolean(e.is_guild_owner),
+            admin_channel_message_sent: Boolean(e.admin_channel_message_sent),
+            admin_dm_sent: Boolean(e.admin_dm_sent),
+          })),
+        });
+        return;
+      }
+
+      if (pathname === "/api/me/test" && method === "POST") {
+        const servers = await store.getServers(tenantId);
+        const guild = servers[0] || {
+          guildId: "0",
+          guildName: "No monitored server",
+        };
+        const event = await store.appendEvent(tenantId, {
+          guild_id: guild.guildId,
+          guild_name: guild.guildName,
+          user_id: String(Date.now()),
+          username: "test_joiner",
+          global_name: "Test Joiner",
+          is_admin: false,
+          is_bot: false,
+        });
+        sendJson(response, 200, {
+          summary: "Test join recorded in your workspace history.",
+          event,
+        });
+        return;
+      }
+
+      sendJson(response, 404, { status: "not_found" });
       return;
     }
 
@@ -922,7 +508,7 @@ export function startHealthServer({
     const address = server.address();
     const boundPort =
       address && typeof address === "object" ? address.port : port;
-    console.info(`Web & health server listening on port ${boundPort}.`);
+    console.info(`JoinWatch listening on port ${boundPort}.`);
   });
 
   return server;
