@@ -231,10 +231,13 @@ test("admin console enforces operator ACL, returns fleet metrics & diagnostics, 
   assert.equal(unauthPage.status, 302);
 
   // Non-admin user gets 403 across admin UI and endpoints, and no Admin link on /dashboard.
-  assert.equal(
-    (await fetch(`${baseUrl}/admin`, { headers: { Cookie: userCookie } })).status,
-    403,
-  );
+  const forbiddenPage = await fetch(`${baseUrl}/admin`, {
+    headers: { Cookie: userCookie },
+  });
+  assert.equal(forbiddenPage.status, 403);
+  const forbiddenHtml = await forbiddenPage.text();
+  assert.equal(forbiddenHtml.includes(nonAdminId), false);
+  assert.equal(forbiddenHtml.includes("ADMIN_USER_ID"), false);
   assert.equal(
     (await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: userCookie } })).status,
     403,

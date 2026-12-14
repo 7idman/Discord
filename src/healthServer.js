@@ -646,10 +646,7 @@ export function startHealthServer({
       }
       touchActiveSession(session, pathname);
       if (!isAdminUser(session, config)) {
-        const html = renderAdminForbiddenPage({
-          userId: session.userId,
-          nonce,
-        });
+        const html = renderAdminForbiddenPage({ nonce });
         sendHtml(response, 403, html, nonce);
         return;
       }

@@ -1,23 +1,17 @@
 import { adminClientScript } from "./adminClientScript.js";
 import { dashboardShell, documentShell, esc, icon } from "./layout.js";
 
-export function renderAdminForbiddenPage({ userId, nonce = "" } = {}) {
+export function renderAdminForbiddenPage({ nonce = "" } = {}) {
   const body = `
 <main class="guide-wrap" id="main">
   <div class="view-head">
     <div>
       <p class="eyebrow">Access Control</p>
-      <h1>Admin Console Restricted</h1>
-      <p>Your Discord account (${esc(userId || "unknown")}) is not listed in <code>ADMIN_USER_IDS</code> (or <code>ADMIN_USER_ID</code>).</p>
+      <h1>Access Restricted</h1>
+      <p>This area is restricted to authorized operators only.</p>
     </div>
     <a class="btn btn-primary btn-sm" href="/dashboard">Back to Control Centre</a>
   </div>
-  <section class="panel stack">
-    <div class="well amber">
-      <b>How operators enable the Admin Console</b>
-      <p>Add your Discord User ID to <code>ADMIN_USER_IDS</code> in the server environment (<code>.env</code>), restart the server, and refresh this page.</p>
-    </div>
-  </section>
 </main>`;
 
   return documentShell({
