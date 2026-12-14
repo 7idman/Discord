@@ -1,88 +1,94 @@
-# JoinWatch — User Guide (No Coding Required)
+# JoinWatch — user guide (non-developer)
 
-This guide is for someone using an **already deployed** JoinWatch website. You do not need to install Node.js, edit code, or open a terminal to use the dashboard.
+This guide is for people using a **running** JoinWatch site, not for writing code.
 
-> **Before you begin:** ask the person who operates your JoinWatch website for its correct web address and confirmation that the service is configured. Never enter a Discord password, account token, Supabase key, or other secret into the dashboard. Sign in only through the official Discord authorization page.
+---
 
-## 1. Sign in
+## What JoinWatch does
 
-1. Open the JoinWatch website address provided by the service operator.
-2. Select **Continue with Discord**.
-3. Discord will show an authorization screen. Check that the page is on the official `discord.com` domain.
-4. Review the requested access and approve only if you trust the service operator.
-5. You should return to your JoinWatch dashboard.
+It watches Discord servers for **new members joining** and keeps a private log for **you**.
 
-If sign-in fails, copy the visible error message and send it to the service operator. Do not send them your password or account token.
+If you set a private admin channel, it can also post a short alert there when someone joins a server you are monitoring.
 
-## 2. Understand the dashboard
+Everyone who uses the same website has **their own** setup. Your servers, history, and token are not shared with other users.
 
-The dashboard is organized around these areas:
+---
 
-- **Overview:** service status, recent activity, and your notification destination.
-- **Servers:** the servers associated with your workspace and the servers currently available for monitoring.
-- **Join Logs:** recorded join events, search, and filters.
-- **Settings:** preferences such as whether bot accounts are ignored and whether the destination server is monitored too.
+## Sign in
 
-The exact controls shown can vary with the deployed version.
+1. Open the JoinWatch website.
+2. Click **Continue with Discord**.
+3. Approve the Discord login screen.
 
-## 3. Choose where alerts should go
+That login only proves who you are on the website. It is **not** the same as the “user token” used for monitoring (see below).
 
-1. Open **Overview**.
-2. Select the destination server.
-3. Select the private text channel where join alerts should appear.
-4. Save the destination.
-5. Use **Send test alert**, if available, to confirm that the configured destination works.
+---
 
-Choose a private channel visible only to the people who should receive the alerts. Do not use a public channel if the alerts contain member information.
+## Your Discord user token (required for live monitoring)
 
-If the server or channel is missing, ask the service operator to check the instance's Discord connection and permissions. Do not try to fix this by sharing an account token.
+To actually watch joins, JoinWatch needs a **Discord user token** for an account that is already in the servers you care about.
 
-## 4. Choose servers to monitor
+**Important**
+
+- This is a full-access password-like secret for that Discord account.
+- Discord does not allow automating user accounts. The account can be restricted or banned.
+- Do **not** use your main personal account. Use a spare account if you accept the risk.
+- Never share the token in chat, screenshots, or email.
+
+After you are signed in on the website, the token is saved with **your** account only (in the project database). Other users cannot see it.
+
+How to save it depends on how the site is set up:
+
+- If there is a **Settings** or **Token** box on the dashboard, paste it there and save.
+- Operators can also save it with a logged-in request to `POST /api/me/token`.
+
+You should only ever see confirmation that a token is saved (and maybe the last few characters)—not the full token again.
+
+---
+
+## Set your destination channel
+
+This is the private place alerts should go (for example a private channel only you and your admins can see).
+
+1. Open **Overview** (or Destination) in the Control Centre.
+2. Choose the server and channel.
+3. Save.
+
+Discord does not allow bots/self-bots into normal Group DMs the same way; a private server channel is the usual approach.
+
+---
+
+## Choose servers to monitor
 
 1. Open **Servers**.
-2. Review the servers listed as available.
-3. Select **Monitor server** for a server that is available to your workspace.
-4. Confirm that it appears in your monitored-server list.
-5. To stop monitoring a server, use its **Remove** control.
+2. Add servers you want to watch (up to 40).
+3. The Discord account behind your user token must already be a member of those servers.
 
-The current service has a per-workspace monitoring limit configured by the operator (the default maximum is 40 servers).
+Only joins on servers you added are stored for **your** workspace.
 
-If a server is shown as needing access or cannot be selected, contact the operator. The current runtime has a known mismatch between its self-bot connection and the website's bot-invite wording; the dashboard cannot resolve that mismatch by itself.
+---
 
-## 5. Search join history
+## Join history
 
-1. Open **Join Logs**.
-2. Search by username, display name, Discord ID, or server name.
-3. Use the available filters to narrow the results, such as all joins, admins, non-admins, or delivery errors.
-4. Open the relevant event to review its recorded details.
+Open **Join Logs** to see recent joins for your workspace and search by name or server.
 
-Join logs may contain personal information. Share screenshots or exports only with people authorized to see them.
+A **Test** action (if shown) only adds a fake entry to **your** history so you can check the UI.
 
-## 6. Change your preferences
+---
 
-Open **Settings** to review the available options. Depending on the deployed version, you may be able to:
+## Sign out
 
-- Ignore other bot accounts joining.
-- Include or exclude the destination server from monitoring.
-- Configure a backup administrator notification recipient.
+Use **Log out** on the site when you are done on a shared computer.
 
-Save changes after editing them.
+---
 
-## 7. Troubleshooting
+## Problems?
 
-| Problem | What to do |
-| --- | --- |
-| Cannot sign in | Retry Discord sign-in. If it continues, send the error text to the operator. |
-| Dashboard says the service is offline | Contact the operator; this is a server-side issue. |
-| A server is missing | Ask the operator to verify the Discord connection and access. |
-| No alert arrives | Check the selected destination and ask the operator to verify channel permissions and delivery logs. |
-| Join history is empty | Confirm that monitoring is enabled and ask the operator to check service health. |
-| Test alert fails | Send the displayed error to the operator. |
+| Symptom | Things to check |
+|---------|------------------|
+| Cannot sign in | Site URL is listed as an OAuth redirect in the Discord Developer Portal. |
+| Signed in but no live joins | User token saved? Token account in those servers? Servers added under **Servers**? |
+| Token error | Token revoked or wrong; paste a fresh token from the same account. |
+| Alerts not posting | Destination channel set? Token account can see and send in that channel? |
 
-## Your account security
-
-- Never share your Discord password or user token.
-- Never paste secrets into a dashboard, chat, support ticket, or screenshot.
-- Only authorize an instance operated by someone you trust.
-- Revoke the application's access from Discord's Authorized Apps settings if you no longer trust or use the service.
-- The current backend uses an archived self-bot library. This is a known architectural risk; the operator should migrate it to Discord's supported bot API before treating it as a production service.
+For server operators: see `README.md` for environment variables, Supabase migrations, and API details.
