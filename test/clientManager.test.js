@@ -122,3 +122,74 @@ test("clientManager isolates per-tenant clients, filters bots, notifies destinat
     ),
   );
 });
+
+test("clientManager serializes concurrent startClient calls, preserves status order, and recovers on shardResume", async () => {
+  const persistedStatuses = [];
+  const createdClients = [];
+  let seq = 0;
+
+  const store = {
+    getTenant: async () => null,
+    getServers: async () => [],
+    appendEvent: async (_tid, rec) => rec,
+  };
+
+  const manager = createClientManager({
+    store,
+    readyGraceMs: 25,
+    onStatusChange: async (_tenantId, status, message) => {
+      // Delay connecting longer than ready to verify chronological queue serialization.
+      if (status === "connecting") {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      persistedStatuses.push({ status, message });
+    },
+    clientFactory: async () => {
+      const idx = ++seq;
+      const c = new EventEmitter();
+      c.user = { id: "444444444444444444", tag: `Client#${idx}` };
+      c.guilds = { cache: new Map() };
+      c.login = async () => {
+        await new Promise((r) => setTimeout(r, idx === 1 ? 30 : 5));
+        c.emit("ready");
+      };
+      c.destroy = () => {
+        c.destroyed = true;
+      };
+      createdClients.push(c);
+      return c;
+    },
+  });
+
+  await Promise.all([
+    manager.startClient("tenant-race", "first-token-01234567890"),
+    manager.startClient("tenant-race", "second-token-0123456789"),
+  ]);
+
+  assert.equal(createdClients.length, 2);
+  assert.equal(createdClients[0].destroyed, true);
+  assert.equal(manager.getClient("tenant-race"), createdClients[1]);
+  assert.equal(manager.getStatus("tenant-race").ready, true);
+  assert.equal(manager.getStatus("tenant-race").tag, "Client#2");
+
+  // Wait for serialized status persistence and ensure latest DB write is "ready", never overwritten by slower "connecting".
+  await manager.stopClient("tenant-race");
+  assert.equal(persistedStatuses.at(-1)?.status, "offline");
+  const prior = persistedStatuses.slice(0, -1).map((x) => x.status);
+  assert.equal(prior.at(-1), "ready");
+
+  // Start again, emit transient error, then shardResume should restore "ready".
+  await manager.startClient("tenant-race", "third-token-01234567890");
+  const activeClient = manager.getClient("tenant-race");
+  activeClient.emit("error", new Error("WebSocket reset"));
+  assert.equal(manager.getStatus("tenant-race").status, "error");
+  assert.equal(manager.getStatus("tenant-race").ready, false);
+
+  activeClient.emit("shardResume");
+  assert.equal(manager.getStatus("tenant-race").status, "ready");
+  assert.equal(manager.getStatus("tenant-race").ready, true);
+
+  activeClient.emit("shardDisconnect", { code: 4004 });
+  assert.equal(manager.getStatus("tenant-race").status, "error");
+  await manager.destroyAll();
+});

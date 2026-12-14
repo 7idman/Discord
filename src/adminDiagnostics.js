@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { isGuildTextChannel } from "./discordNotification.js";
 
 export function isAdminUser(session, config) {
   if (!session?.userId || !Array.isArray(config?.adminUserIds)) {
@@ -89,10 +90,12 @@ export async function inspectTenantDiagnostics({
       const channel = await liveClient.channels
         ?.fetch?.(tenant.destinationChannelId)
         .catch(() => null);
+      const chGuildId = channel?.guildId ?? channel?.guild?.id ?? null;
       const sendable = Boolean(
-        channel &&
-          (typeof channel.isTextBased !== "function" || channel.isTextBased()) &&
-          typeof channel.send === "function",
+        isGuildTextChannel(channel) &&
+          (!tenant.destinationGuildId ||
+            !chGuildId ||
+            chGuildId === tenant.destinationGuildId),
       );
       if (guildOk && sendable) {
         destinationCheck = {
@@ -500,7 +503,7 @@ export async function runSystemDiagnostics({
         const ch = await liveClient.channels
           ?.fetch?.(t.destinationChannelId)
           .catch(() => null);
-        if (!ch || typeof ch.send !== "function") {
+        if (!isGuildTextChannel(ch)) {
           unreachableDestinations += 1;
           tenantIssues.push({
             tenantId: t.tenantId,

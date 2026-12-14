@@ -8,9 +8,104 @@ import {
 
 const FRESH_ACCOUNT_THRESHOLD_DAYS = 7;
 
+const DM_CHANNEL_TYPES = new Set(["DM", "1", 1, "GROUP_DM", "3", 3]);
+const VOICE_CHANNEL_TYPES = new Set([
+  "GUILD_VOICE",
+  "2",
+  2,
+  "GUILD_STAGE_VOICE",
+  "13",
+  13,
+]);
+const NON_TEXT_CONTAINER_TYPES = new Set([
+  "GUILD_CATEGORY",
+  "4",
+  4,
+  "GUILD_STORE",
+  "6",
+  6,
+  "GUILD_DIRECTORY",
+  "14",
+  14,
+  "GUILD_FORUM",
+  "15",
+  15,
+  "GUILD_MEDIA",
+  "16",
+  16,
+]);
+const GUILD_TEXT_CHANNEL_TYPES = new Set([
+  "GUILD_TEXT",
+  "0",
+  0,
+  "GUILD_NEWS",
+  "5",
+  5,
+  "GUILD_NEWS_THREAD",
+  "10",
+  10,
+  "GUILD_PUBLIC_THREAD",
+  "11",
+  11,
+  "GUILD_PRIVATE_THREAD",
+  "12",
+  12,
+]);
+
+export function isDMChannel(channel) {
+  if (!channel) return false;
+  if (typeof channel.isDMBased === "function") {
+    return Boolean(channel.isDMBased());
+  }
+  return DM_CHANNEL_TYPES.has(channel.type);
+}
+
+export function isVoiceChannel(channel) {
+  if (!channel) return false;
+  if (typeof channel.isVoice === "function") {
+    return Boolean(channel.isVoice());
+  }
+  return VOICE_CHANNEL_TYPES.has(channel.type);
+}
+
+/**
+ * Supports both discord.js-selfbot-v13 (isText / isVoice) and v14-style mocks (isTextBased).
+ * Explicitly rejects VoiceChannel and StageChannel even though v13 marks them isText() === true.
+ */
+export function isSendableTextChannel(channel) {
+  if (!channel || typeof channel.send !== "function") return false;
+  if (isVoiceChannel(channel)) return false;
+  if (NON_TEXT_CONTAINER_TYPES.has(channel.type)) return false;
+  if (typeof channel.isTextBased === "function") {
+    return Boolean(channel.isTextBased());
+  }
+  if (typeof channel.isText === "function") {
+    return Boolean(channel.isText());
+  }
+  return true;
+}
+
+export function isGuildTextChannel(channel) {
+  if (!isSendableTextChannel(channel) || isDMChannel(channel)) {
+    return false;
+  }
+  return Boolean(
+    channel.guildId ||
+      channel.guild?.id ||
+      GUILD_TEXT_CHANNEL_TYPES.has(channel.type),
+  );
+}
+
 function normalizeError(error) {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function isRateLimitError(error) {
+  if (!error) return false;
+  if (error.httpStatus === 429 || error.status === 429) return true;
+  if (typeof error.retryAfter === "number" && error.retryAfter > 0) return true;
+  return /429|rate limit|retry[_ ]after/i.test(normalizeError(error));
 }
 
 function formatRolesField(roles) {
@@ -43,17 +138,26 @@ export function buildJoinNotificationMessage({
   isTest = false,
   raidSurgeCount = 0,
 }) {
-  const createdAt = member.user.createdAt;
+  const createdAt = member.user?.createdAt;
   const ageDays = accountAgeInDays(createdAt, joinedAt);
   const isFreshAccount =
     ageDays !== null && ageDays < FRESH_ACCOUNT_THRESHOLD_DAYS;
   const isRaidSurge = raidSurgeCount >= 5;
-  const safeGuildName = Util.escapeMarkdown(member.guild.name);
-  const safeDisplayName = Util.escapeMarkdown(member.displayName);
+  const safeGuildName = Util.escapeMarkdown(
+    String(member.guild?.name || "Unknown Server"),
+  );
+  const safeDisplayName = Util.escapeMarkdown(
+    String(member.displayName || member.user?.username || "Unknown"),
+  );
+  const memberCountLabel = String(member.guild?.memberCount ?? "Unknown");
   const handle = formatUserHandle(member.user);
-  const safeHandle = Util.escapeMarkdown(handle);
+  const safeHandle = Util.escapeMarkdown(String(handle));
   const mention = `<@${member.user.id}>`;
   const adminStatus = inspectMemberAdminStatus(member);
+  const avatarUrl =
+    typeof member.user?.displayAvatarURL === "function"
+      ? member.user.displayAvatarURL({ size: 256 })
+      : null;
 
   const prefix = isTest ? "[TEST] " : "";
   const alertTags = [];
@@ -83,7 +187,6 @@ export function buildJoinNotificationMessage({
     .setDescription(
       `${mention} (**${safeDisplayName}**) joined **${safeGuildName}**.`,
     )
-    .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
     .addFields(
       {
         name: "Joined user",
@@ -97,17 +200,17 @@ export function buildJoinNotificationMessage({
       },
       {
         name: "Account",
-        value: member.user.bot ? "Bot account" : "User account",
+        value: member.user?.bot ? "Bot account" : "User account",
         inline: true,
       },
       {
         name: "Source server",
-        value: `${safeGuildName}\n\`${member.guild.id}\``,
+        value: `${safeGuildName}\n\`${member.guild?.id ?? "unknown"}\``,
         inline: true,
       },
       {
         name: "Server members",
-        value: String(member.guild.memberCount),
+        value: memberCountLabel,
         inline: true,
       },
       {
@@ -134,10 +237,14 @@ export function buildJoinNotificationMessage({
     .setFooter({ text: `Event ${eventId}` })
     .setTimestamp(joinedAt);
 
+  if (typeof avatarUrl === "string" && /^https?:\/\//i.test(avatarUrl)) {
+    embed.setThumbnail(avatarUrl);
+  }
+
   const plainFallback = [
     content,
     `> **User ID:** \`${member.user.id}\` | **Account age:** ${ageLabel}`,
-    `> **Roles:** ${formatRolesField(adminStatus.roles)} | **Members:** ${member.guild.memberCount}`,
+    `> **Roles:** ${formatRolesField(adminStatus.roles)} | **Members:** ${memberCountLabel}`,
   ].join("\n");
 
   return {
@@ -160,8 +267,12 @@ async function sendWithEmbedFallback(target, message) {
   try {
     await target.send(payload);
   } catch (error) {
-    const msg = normalizeError(error);
-    if (/embed|missing permissions|50013/i.test(msg) && message.plainFallback) {
+    if (
+      Array.isArray(message.embeds) &&
+      message.embeds.length > 0 &&
+      message.plainFallback &&
+      !isRateLimitError(error)
+    ) {
       await target.send({
         content: message.plainFallback,
         allowedMentions: message.allowedMentions,
@@ -282,11 +393,7 @@ export async function notifyAdmin({
           await dispatch(async () => {
             const channel = await client.channels.fetch(channelTarget.channelId);
 
-            if (
-              !channel ||
-              !channel.isTextBased() ||
-              typeof channel.send !== "function"
-            ) {
+            if (!isSendableTextChannel(channel)) {
               throw new Error(
                 `Channel ${channelTarget.channelId} does not point to a sendable text channel.`,
               );

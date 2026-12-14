@@ -27,6 +27,23 @@ export function createClientManager({
 } = {}) {
   /** @type {Map<string, { client: any, token: string, status: string, message: string | null, tag: string | null, userId: string | null, monitor: any, deliveryQueue: any, destroyed: boolean }>} */
   const clients = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const tenantLocks = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const statusChains = new Map();
+
+  function withTenantLock(tenantId, task) {
+    const prev = tenantLocks.get(tenantId) ?? Promise.resolve();
+    const next = prev.then(task, task);
+    const marker = next.catch(() => {});
+    tenantLocks.set(tenantId, marker);
+    marker.finally(() => {
+      if (tenantLocks.get(tenantId) === marker) {
+        tenantLocks.delete(tenantId);
+      }
+    });
+    return next;
+  }
 
   function emitStatus(tenantId, status, message = null) {
     const entry = clients.get(tenantId);
@@ -35,14 +52,21 @@ export function createClientManager({
       entry.message = message;
     }
     if (typeof onStatusChange === "function") {
-      void Promise.resolve(onStatusChange(tenantId, status, message)).catch(
-        (err) => {
+      const prev = statusChains.get(tenantId) ?? Promise.resolve();
+      const next = prev
+        .then(() => onStatusChange(tenantId, status, message))
+        .catch((err) => {
           console.warn(
             `[client:${tenantId}] status callback error:`,
             errorMessage(err),
           );
-        },
-      );
+        });
+      statusChains.set(tenantId, next);
+      next.finally(() => {
+        if (statusChains.get(tenantId) === next) {
+          statusChains.delete(tenantId);
+        }
+      });
     }
   }
 
@@ -123,6 +147,7 @@ export function createClientManager({
       delivery,
       joinedAt,
     });
+    if (entry.destroyed || clients.get(tenantId) !== entry) return;
     await store.appendEvent(tenantId, record);
     entry.eventsProcessed += 1;
     entry.lastEventAt = record.joined_at;
@@ -139,7 +164,7 @@ export function createClientManager({
     );
   }
 
-  async function stopClient(tenantId) {
+  async function stopEntry(tenantId, { silent = false } = {}) {
     const entry = clients.get(tenantId);
     if (!entry) return;
     entry.destroyed = true;
@@ -149,7 +174,17 @@ export function createClientManager({
     } catch {
       /* ignore */
     }
-    emitStatus(tenantId, "offline", null);
+    if (!silent) {
+      emitStatus(tenantId, "offline", null);
+    }
+  }
+
+  async function stopClient(tenantId) {
+    await withTenantLock(tenantId, () => stopEntry(tenantId, { silent: false }));
+    const pendingStatus = statusChains.get(tenantId);
+    if (pendingStatus) {
+      await pendingStatus;
+    }
   }
 
   async function waitForInitialReady(entry, client) {
@@ -186,118 +221,172 @@ export function createClientManager({
       throw new Error("Invalid Discord user token.");
     }
 
-    await stopClient(tenantId);
+    return withTenantLock(tenantId, async () => {
+      await stopEntry(tenantId, { silent: true });
 
-    let client;
-    try {
-      client = await clientFactory();
-    } catch (err) {
-      throw new Error(
-        `discord.js-selfbot-v13 failed to load: ${errorMessage(err)}`,
-      );
-    }
+      let client;
+      try {
+        client = await clientFactory();
+      } catch (err) {
+        throw new Error(
+          `discord.js-selfbot-v13 failed to load: ${errorMessage(err)}`,
+        );
+      }
 
-    const entry = {
-      client,
-      token: trimmed,
-      status: "connecting",
-      message: null,
-      tag: null,
-      userId: null,
-      connectedAt: null,
-      lastEventAt: null,
-      eventsProcessed: 0,
-      deliveryFailures: 0,
-      monitor: createMemberMonitor({ client }),
-      deliveryQueue: createDeliveryQueue(),
-      destroyed: false,
-    };
+      const entry = {
+        client,
+        token: trimmed,
+        status: "connecting",
+        message: null,
+        tag: null,
+        userId: null,
+        connectedAt: null,
+        lastEventAt: null,
+        eventsProcessed: 0,
+        deliveryFailures: 0,
+        monitor: createMemberMonitor({ client }),
+        deliveryQueue: createDeliveryQueue(),
+        destroyed: false,
+      };
 
-    clients.set(tenantId, entry);
-    emitStatus(tenantId, "connecting", null);
+      clients.set(tenantId, entry);
+      emitStatus(tenantId, "connecting", null);
 
-    client.on("ready", () => {
-      if (entry.destroyed) return;
-      entry.tag = client.user?.tag || client.user?.username || "user";
-      entry.userId = client.user?.id || null;
-      entry.connectedAt = new Date().toISOString();
-      emitStatus(tenantId, "ready", `Connected as ${entry.tag}`);
-      console.info(`[client:${tenantId}] ready as ${entry.tag}`);
+      const isCurrentEntry = () =>
+        !entry.destroyed && clients.get(tenantId) === entry;
 
-      void store
-        .getServers(tenantId)
-        .then((rows) =>
-          entry.monitor.subscribeMany(
-            rows.map((s) => s.guildId || s.guild_id).filter(Boolean),
-          ),
-        )
-        .catch((err) => {
-          console.warn(
-            `[client:${tenantId}] guild subscription warning:`,
+      const markReady = (initial) => {
+        if (!isCurrentEntry()) return;
+        entry.tag = client.user?.tag || client.user?.username || "user";
+        entry.userId = client.user?.id || null;
+        if (!entry.connectedAt) {
+          entry.connectedAt = new Date().toISOString();
+        }
+        emitStatus(tenantId, "ready", `Connected as ${entry.tag}`);
+        if (initial) {
+          console.info(`[client:${tenantId}] ready as ${entry.tag}`);
+        } else {
+          console.info(`[client:${tenantId}] resumed as ${entry.tag}`);
+        }
+
+        void store
+          .getServers(tenantId)
+          .then((rows) => {
+            if (!isCurrentEntry()) return;
+            return entry.monitor.subscribeMany(
+              rows.map((s) => s.guildId || s.guild_id).filter(Boolean),
+            );
+          })
+          .catch((err) => {
+            console.warn(
+              `[client:${tenantId}] guild subscription warning:`,
+              errorMessage(err),
+            );
+          });
+      };
+
+      client.on("ready", () => {
+        markReady(true);
+      });
+
+      client.on("shardResume", () => {
+        markReady(false);
+      });
+
+      client.on("shardReady", () => {
+        if (entry.status !== "ready") {
+          markReady(false);
+        }
+      });
+
+      client.on("shardReconnecting", () => {
+        if (!isCurrentEntry()) return;
+        if (entry.status !== "connecting") {
+          emitStatus(tenantId, "connecting", "Reconnecting to Discord gateway…");
+        }
+      });
+
+      client.on("shardDisconnect", (event) => {
+        if (!isCurrentEntry()) return;
+        const code = event?.code;
+        if (code === 4004) {
+          emitStatus(
+            tenantId,
+            "error",
+            "Discord rejected this user token (4004 Authentication failed).",
+          );
+          return;
+        }
+        if (entry.status === "ready") {
+          emitStatus(
+            tenantId,
+            "connecting",
+            `Gateway disconnected${code ? ` (${code})` : ""}; waiting to reconnect…`,
+          );
+        }
+      });
+
+      client.on("error", (err) => {
+        if (!isCurrentEntry()) return;
+        console.error(`[client:${tenantId}] error:`, errorMessage(err));
+        emitStatus(tenantId, "error", errorMessage(err));
+      });
+
+      client.on("invalidated", () => {
+        if (!isCurrentEntry()) return;
+        emitStatus(
+          tenantId,
+          "error",
+          "Discord session invalidated. Save a fresh token.",
+        );
+      });
+
+      client.on("guildMemberAdd", async (member) => {
+        if (!isCurrentEntry()) return;
+        try {
+          await handleMemberJoin(tenantId, entry, member);
+        } catch (err) {
+          console.error(
+            `[client:${tenantId}] guildMemberAdd:`,
             errorMessage(err),
           );
-        });
-    });
-
-    client.on("error", (err) => {
-      if (entry.destroyed) return;
-      console.error(`[client:${tenantId}] error:`, errorMessage(err));
-      emitStatus(tenantId, "error", errorMessage(err));
-    });
-
-    client.on("invalidated", () => {
-      if (entry.destroyed) return;
-      emitStatus(
-        tenantId,
-        "error",
-        "Discord session invalidated. Save a fresh token.",
-      );
-    });
-
-    client.on("guildMemberAdd", async (member) => {
-      try {
-        await handleMemberJoin(tenantId, entry, member);
-      } catch (err) {
-        console.error(
-          `[client:${tenantId}] guildMemberAdd:`,
-          errorMessage(err),
-        );
-      }
-    });
-
-    client.on("messageCreate", async (message) => {
-      try {
-        if (entry.destroyed || message?.type !== "GUILD_MEMBER_JOIN") return;
-        const member = await entry.monitor.resolveMemberFromJoinMessage(message);
-        if (member) {
-          await handleMemberJoin(tenantId, entry, member);
         }
-      } catch (err) {
-        console.error(
-          `[client:${tenantId}] messageCreate join fallback:`,
-          errorMessage(err),
-        );
-      }
-    });
+      });
 
-    try {
-      await client.login(trimmed);
-      await waitForInitialReady(entry, client);
-    } catch (err) {
-      entry.destroyed = true;
-      if (clients.get(tenantId) === entry) {
-        clients.delete(tenantId);
-      }
+      client.on("messageCreate", async (message) => {
+        if (!isCurrentEntry() || message?.type !== "GUILD_MEMBER_JOIN") return;
+        try {
+          const member = await entry.monitor.resolveMemberFromJoinMessage(message);
+          if (member && isCurrentEntry()) {
+            await handleMemberJoin(tenantId, entry, member);
+          }
+        } catch (err) {
+          console.error(
+            `[client:${tenantId}] messageCreate join fallback:`,
+            errorMessage(err),
+          );
+        }
+      });
+
       try {
-        client.destroy?.();
-      } catch {
-        /* ignore */
+        await client.login(trimmed);
+        await waitForInitialReady(entry, client);
+      } catch (err) {
+        entry.destroyed = true;
+        if (clients.get(tenantId) === entry) {
+          clients.delete(tenantId);
+        }
+        try {
+          client.destroy?.();
+        } catch {
+          /* ignore */
+        }
+        emitStatus(tenantId, "error", errorMessage(err));
+        throw err;
       }
-      emitStatus(tenantId, "error", errorMessage(err));
-      throw err;
-    }
 
-    return client;
+      return client;
+    });
   }
 
   async function startAllFromStore() {
@@ -418,10 +507,8 @@ export function createClientManager({
   }
 
   async function destroyAll() {
-    const ids = [...clients.keys()];
-    for (const id of ids) {
-      await stopClient(id);
-    }
+    const ids = new Set([...clients.keys(), ...tenantLocks.keys()]);
+    await Promise.all([...ids].map((id) => stopClient(id)));
   }
 
   return {

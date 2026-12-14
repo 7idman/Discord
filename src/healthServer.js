@@ -6,7 +6,7 @@ import {
   isAdminUser,
   runSystemDiagnostics,
 } from "./adminDiagnostics.js";
-import { notifyAdmin } from "./discordNotification.js";
+import { isGuildTextChannel, notifyAdmin } from "./discordNotification.js";
 import { buildMemberJoinRecord } from "./memberEvent.js";
 import { normalizeDiscordToken } from "./tenantStore.js";
 import { resolveRequestBaseUrl } from "./webAuth.js";
@@ -128,6 +128,9 @@ function describeChannelType(channel) {
     case "GUILD_NEWS":
     case "5":
       return "Announcement";
+    case "GUILD_NEWS_THREAD":
+    case "10":
+      return "Announcement thread";
     case "GUILD_PUBLIC_THREAD":
     case "11":
       return "Public thread";
@@ -153,17 +156,7 @@ async function listGuildTextChannels(guild) {
   }
 
   return rawChannels
-    .filter(
-      (channel) =>
-        channel &&
-        (typeof channel.isTextBased === "function"
-          ? channel.isTextBased()
-          : typeof channel.isText === "function"
-            ? channel.isText()
-            : true) &&
-        !channel.isDMBased?.() &&
-        typeof channel.send === "function",
-    )
+    .filter((channel) => isGuildTextChannel(channel))
     .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
     .map((channel) => ({
       id: channel.id,
@@ -547,6 +540,9 @@ export function startHealthServer({
               globalName: profile.globalName,
               avatarUrl: profile.avatarUrl,
               accessToken: tokenData.access_token,
+              minIat: revokedUsers.has(profile.userId)
+                ? revokedUsers.get(profile.userId) + 1
+                : 0,
             },
             request,
           );
@@ -1004,7 +1000,7 @@ export function startHealthServer({
             if (!monitoredIds.has(g.id) && !isExcludedDest) {
               availableToMonitor.push(item);
             }
-          } else {
+          } else if (!monitoredIds.has(g.id)) {
             needsBotInvite.push(g);
           }
         }
@@ -1200,12 +1196,16 @@ export function startHealthServer({
         }
 
         const client = clientManager?.getClient?.(tenantId);
+        const runtime = clientManager?.getStatus?.(tenantId);
+        const clientConnecting =
+          typeof clientManager?.getStatus === "function" &&
+          runtime?.status === "connecting";
         let destinationGuildName =
           body.destinationGuildName ?? body.destination_guild_name ?? null;
         let destinationChannelName =
           body.destinationChannelName ?? body.destination_channel_name ?? null;
 
-        if (client) {
+        if (client && !clientConnecting) {
           const liveGuild =
             client.guilds?.cache?.get?.(destinationGuildId) ??
             (await client.guilds?.fetch?.(destinationGuildId).catch(() => null));
@@ -1219,10 +1219,10 @@ export function startHealthServer({
           const channel = await client.channels
             ?.fetch?.(destinationChannelId)
             .catch(() => null);
+          const channelGuildId = channel?.guildId ?? channel?.guild?.id ?? null;
           if (
-            !channel ||
-            (channel.guildId && channel.guildId !== destinationGuildId) ||
-            (typeof channel.isTextBased === "function" && !channel.isTextBased())
+            !isGuildTextChannel(channel) ||
+            (channelGuildId && channelGuildId !== destinationGuildId)
           ) {
             sendJson(response, 400, {
               error: "Selected channel is not a text channel in that server.",
@@ -1296,10 +1296,14 @@ export function startHealthServer({
       }
 
       if (pathname === "/api/me/events" && method === "GET") {
-        const limit = Math.min(
-          Math.max(1, Number(url.searchParams.get("limit") || 50)),
-          200,
-        );
+        const rawLimitParam = url.searchParams.get("limit");
+        const parsedLimit =
+          rawLimitParam !== null && rawLimitParam !== ""
+            ? Number(rawLimitParam)
+            : 50;
+        const limit = Number.isFinite(parsedLimit)
+          ? Math.min(Math.max(1, Math.trunc(parsedLimit)), 200)
+          : 50;
         const query =
           url.searchParams.get("q") || url.searchParams.get("query") || "";
         const events = await store.listEvents(tenantId, { limit, query });

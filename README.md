@@ -5,10 +5,10 @@ Multi-tenant Discord **join monitoring** Control Centre.
 Each person:
 
 1. Signs in with **Discord** (normal website login).
-2. Pastes **their own Discord user token** in the app (saved only for them in Supabase).
-3. Gets **their own** self-bot connection, servers list, destination channel, and join history.
+2. Pastes **their own Discord user token** in **Settings → Discord User Token** (saved only for their workspace in Supabase).
+3. Gets **their own** isolated `discord.js-selfbot-v13` connection, monitored servers list (up to 40), destination channel / backup DM, join history, and `/guide` onboarding.
 
-Users never share tokens or data with each other.
+Users never share tokens or data with each other. Site operators listed in `ADMIN_USER_IDS` can also access the `/admin` Operator Console for fleet metrics, active web/Discord session visibility, kick/remove moderation, and live diagnostic probes.
 
 > **Warning:** Automating a Discord *user* account (self-bot) breaks Discord’s rules. Accounts can be locked or banned. Prefer an official bot for anything serious. Never use your main account token.
 
@@ -19,21 +19,22 @@ Users never share tokens or data with each other.
 | Step | What happens |
 |------|----------------|
 | Sign in | You click “Continue with Discord”. That only identifies *you* on the website. |
-| Save token | After login, you paste your Discord **user token**. The server stores it in **your** Supabase row only. |
-| Client starts | The server opens a private Discord connection **for you alone**. Other users’ connections are separate. |
-| Joins | When someone joins a server *your* account can see, and that server is on *your* watch list, JoinWatch logs it for you and can post to *your* private channel. |
+| Save token | After login, open **Settings → Discord User Token** (or call `POST /api/me/token`), paste your Discord **user token**, and save. The server stores it in **your** Supabase row only. |
+| Client starts | The server opens an isolated `discord.js-selfbot-v13` connection **for you alone**, serialized per tenant to prevent duplicate gateway clients or out-of-order status writes, and automatically recovers status on gateway `shardResume`/`shardReady`. |
+| Joins | When someone joins a server *your* account can see, and that server is on *your* watch list (plus raid-surge & fresh-account detection), JoinWatch logs it to Supabase and posts a rich embed alert (with automatic plain-text fallback if embeds are rejected) to *your* private channel or backup Admin DM. |
 
 There is **no** shared global token in `.env`. Each logged-in user brings their own.
 
-### “Settings form” note
+### Token API & Settings UI
 
-Saving the token is done with the API:
+Users can save or clear their token in **Settings → Discord User Token** on `/dashboard`, or via `POST /api/me/token`:
 
-`POST /api/me/token` with body `{ "token": "your_token_here" }`
+- Save & connect: `{ "token": "your_token_here" }`
+- Disconnect & clear: `{ "clear": true }`
 
-Clearing it: `{ "clear": true }`.
+The API never returns the raw token back to any browser—only whether one is saved (`hasToken`), the last 4 characters (`tokenLast4`), and runtime connection status (`clientStatus`).
 
-The backend is ready. You can call that from the browser (e.g. Settings page) or any HTTP client while logged in. The API never returns the full token again—only whether one is saved (`hasToken`) and the last 4 characters (`tokenLast4`).
+For non-developers, a full step-by-step setup and Discord token walkthrough is available in [`USER_GUIDE.md`](USER_GUIDE.md) and built into the web app at `/guide`.
 
 ---
 
@@ -41,11 +42,16 @@ The backend is ready. You can call that from the browser (e.g. Settings page) or
 
 ### 1. Supabase
 
-In the Supabase SQL editor, run every file under `supabase/migrations/` **in name order**, including:
+In the Supabase SQL editor, run every file under `supabase/migrations/` **in filename order**:
 
-`20261214000000_per_user_discord_token.sql`
+1. `20260904000000_create_discord_member_events.sql`
+2. `20261207000000_add_routes_and_admin_status.sql`
+3. `20261207000001_global_destination_and_monitored_servers.sql`
+4. `20261208000000_multi_tenant_control_centre.sql`
+5. `20261214000000_per_user_discord_token.sql`
+6. `20261214000001_admin_delete_member_events.sql`
 
-You need the **service role** key on the server only (never in the browser).
+You need the **service role** key on the server only (never in the browser). `20261214000001_admin_delete_member_events.sql` grants `delete` on `discord_member_events` to `service_role` so the Operator Console can wipe removed users cleanly.
 
 ### 2. Discord application (website login)
 
@@ -74,14 +80,15 @@ ADMIN_USER_IDS=123456789012345678
 
 Do **not** put a global `DISCORD_USER_TOKEN` in `.env` for multi-tenant use. Set `ADMIN_USER_IDS` (comma-separated Discord User IDs) to grant operator access to `/admin`.
 
-### 4. Run
+### 4. Run & verify
 
 ```bash
 npm install
+npm run check   # syntax check + unit/integration test suite
 npm start
 ```
 
-Open the site → sign in with Discord → save your user token via `POST /api/me/token` → add servers and destination in the Control Centre.
+Open the site → sign in with Discord → save your user token in **Settings → Discord User Token** (see `/guide` for walkthrough steps) → pick your destination text/announcement channel or thread → add monitored servers in the Control Centre. Operators in `ADMIN_USER_IDS` also get the **Admin Console** link (`/admin`).
 
 ---
 
@@ -89,7 +96,10 @@ Open the site → sign in with Discord → save your user token via `POST /api/m
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/me` | Profile, tenant, `hasToken`, `tokenLast4`, client status |
+| GET | `/` | Landing page (redirects signed-in users to `/dashboard`) |
+| GET | `/guide` | Step-by-step non-developer user guide & token instructions |
+| GET | `/dashboard` | Multi-tenant Control Centre web UI |
+| GET | `/api/me` | Profile, tenant, `hasToken`, `tokenLast4`, client status, 24h join buckets |
 | POST | `/api/me/token` | `{ "token": "..." }` or `{ "clear": true }` |
 | GET/POST | `/api/me/servers` | List / add monitored servers |
 | DELETE | `/api/me/servers/:id` | Remove a server |

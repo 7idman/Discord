@@ -478,3 +478,143 @@ test("multi-tenant token saving, client connection, isolation, and destination/s
   assert.equal(harness.tenantTokens.has("444444444444444444"), false);
   assert.equal(harness.clientManager.getClient("444444444444444444"), null);
 });
+
+test("excludes voice channels, validates v13 isText() channels in /destination, and clamps non-numeric event limits", async (context) => {
+  const harness = createTestHarness();
+  let capturedListLimit = null;
+  const origListEvents = harness.store.listEvents;
+  harness.store.listEvents = async (tenantId, opts) => {
+    capturedListLimit = opts?.limit ?? null;
+    return origListEvents(tenantId, opts);
+  };
+
+  const voiceChannel = {
+    id: "333333333333333340",
+    name: "General Voice",
+    guildId: "222222222222222222",
+    type: "GUILD_VOICE",
+    rawPosition: 0,
+    isText: () => true,
+    isVoice: () => true,
+    send: async () => {},
+  };
+  const v13TextChannel = {
+    id: "333333333333333341",
+    name: "v13-admin-thread",
+    guildId: "222222222222222222",
+    type: "GUILD_NEWS_THREAD",
+    rawPosition: 1,
+    isText: () => true,
+    isVoice: () => false,
+    send: async () => {},
+  };
+
+  const customClientManager = createClientManager({
+    store: harness.store,
+    readyGraceMs: 20,
+    clientFactory: async () => {
+      const c = new EventEmitter();
+      c.user = { id: "444444444444444444", tag: "AliceV13#0001" };
+      const guild = {
+        id: "222222222222222222",
+        name: "Ops Guild",
+        channels: {
+          cache: new Map([
+            [voiceChannel.id, voiceChannel],
+            [v13TextChannel.id, v13TextChannel],
+          ]),
+        },
+      };
+      c.guilds = { cache: new Map([[guild.id, guild]]) };
+      c.channels = {
+        fetch: async (id) =>
+          id === voiceChannel.id
+            ? voiceChannel
+            : id === v13TextChannel.id
+              ? v13TextChannel
+              : null,
+      };
+      c.login = async () => c.emit("ready");
+      c.destroy = () => {};
+      return c;
+    },
+  });
+
+  await harness.store.upsertTenantProfile({
+    tenantId: "444444444444444444",
+    username: "alice",
+    globalName: "Alice",
+  });
+  await customClientManager.startClient(
+    "444444444444444444",
+    "alice-valid-discord-user-token-9876",
+  );
+
+  const server = startHealthServer({
+    port: 0,
+    state: { supabaseReady: true },
+    config: harness.config,
+    store: harness.store,
+    webAuth: harness.webAuth,
+    clientManager: customClientManager,
+  });
+  context.after(async () => {
+    await customClientManager.destroyAll();
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
+  await once(server, "listening");
+
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const cookieHeader = harness.webAuth.createSessionCookie(
+    { userId: "444444444444444444", username: "alice", accessToken: "tok" },
+    { headers: { host: `127.0.0.1:${port}` } },
+  ).cookieHeader;
+  const cookiePair = cookieHeader.split(";")[0];
+
+  const channelsRes = await fetch(
+    `${baseUrl}/api/me/guilds/222222222222222222/channels`,
+    { headers: { Cookie: cookiePair } },
+  );
+  assert.equal(channelsRes.status, 200);
+  const { channels } = await channelsRes.json();
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].id, v13TextChannel.id);
+  assert.equal(channels[0].typeLabel, "Announcement thread");
+
+  // Voice channel cannot be set as destination even though isText() is true in selfbot v13.
+  const badDest = await fetch(`${baseUrl}/api/me/destination`, {
+    method: "POST",
+    headers: { Cookie: cookiePair, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      destinationGuildId: "222222222222222222",
+      destinationChannelId: voiceChannel.id,
+    }),
+  });
+  assert.equal(badDest.status, 400);
+
+  // Valid v13 announcement thread succeeds.
+  const goodDest = await fetch(`${baseUrl}/api/me/destination`, {
+    method: "POST",
+    headers: { Cookie: cookiePair, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      destinationGuildId: "222222222222222222",
+      destinationChannelId: v13TextChannel.id,
+    }),
+  });
+  assert.equal(goodDest.status, 200);
+
+  // Malformed ?limit=abc falls back cleanly to 50 instead of NaN.
+  const evRes = await fetch(`${baseUrl}/api/me/events?limit=abc`, {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(evRes.status, 200);
+  assert.equal(capturedListLimit, 50);
+
+  // Secure HTTPS clearSessionCookies clears both __Host- and fallback non-Host cookies.
+  const clearHttps = harness.webAuth.clearSessionCookies({
+    headers: { "x-forwarded-proto": "https" },
+  });
+  assert.ok(clearHttps.some((c) => c.startsWith("__Host-dj_session=")));
+  assert.ok(clearHttps.some((c) => c.startsWith("dj_session=")));
+});

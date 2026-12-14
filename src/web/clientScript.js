@@ -153,8 +153,24 @@ export function dashboardClientScript() {
     servers: null,
     events: [],
     filter: 'all',
-    pollTimer: null
+    pollTimer: null,
+    channelsSeq: 0,
+    loadedChannelsGuildId: null,
+    loadedChannelsPreferredId: ''
   };
+
+  function cancelStatusPoll() {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function formatJoinDate(value) {
+    if (!value) return 'Unknown';
+    var d = new Date(value);
+    return isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
+  }
 
   function renderSparkline(buckets) {
     var host = $('#ovBars');
@@ -268,12 +284,14 @@ export function dashboardClientScript() {
       latest.forEach(function (ev) {
         var chipClass = ev.is_admin ? 'chip amber' : 'chip ev';
         var chipLabel = ev.is_guild_owner ? 'Owner (Admin)' : ev.is_admin ? 'Admin' : 'Regular member';
+        var display = ev.display_name || ev.username || 'unknown';
+        var username = ev.username || 'unknown';
         var row = el('li', { class: 'server-row' },
           el('div', { class: 'server-meta' },
-            el('div', { class: 'server-icon', text: (ev.username || '?').slice(0, 2).toUpperCase() }),
+            el('div', { class: 'server-icon', text: username.slice(0, 2).toUpperCase() }),
             el('div', { class: 'server-name' },
-              el('b', { text: '@' + ev.username + ' (' + ev.display_name + ')' }),
-              el('span', { text: ev.guild_name + ' • ' + new Date(ev.joined_at).toLocaleString() })
+              el('b', { text: '@' + username + ' (' + display + ')' }),
+              el('span', { text: (ev.guild_name || ev.guild_id || 'Server') + ' • ' + formatJoinDate(ev.joined_at) })
             )
           ),
           el('div', { class: 'server-acts' },
@@ -388,10 +406,17 @@ export function dashboardClientScript() {
     }
 
     if (guildSelect.value) {
-      if (!channelSelect.dataset.edited) {
+      if (
+        !channelSelect.dataset.edited &&
+        (state.loadedChannelsGuildId !== guildSelect.value ||
+          state.loadedChannelsPreferredId !== (currentChannelId || ''))
+      ) {
         loadChannelsForGuild(guildSelect.value, currentChannelId);
       }
     } else {
+      state.channelsSeq += 1;
+      state.loadedChannelsGuildId = null;
+      state.loadedChannelsPreferredId = '';
       channelSelect.textContent = '';
       channelSelect.appendChild(el('option', { value: '', text: 'Choose a destination server first' }));
     }
@@ -400,7 +425,10 @@ export function dashboardClientScript() {
   function loadChannelsForGuild(guildId, preferredChannelId) {
     var channelSelect = $('#destChannelSelect');
     if (!channelSelect) return;
+    var seq = ++state.channelsSeq;
     if (!guildId) {
+      state.loadedChannelsGuildId = null;
+      state.loadedChannelsPreferredId = '';
       channelSelect.textContent = '';
       channelSelect.appendChild(el('option', { value: '', text: 'Choose a destination server first' }));
       return;
@@ -410,6 +438,11 @@ export function dashboardClientScript() {
     channelSelect.appendChild(el('option', { value: '', text: 'Loading channels…' }));
 
     api('/api/me/guilds/' + encodeURIComponent(guildId) + '/channels').then(function (data) {
+      if (seq !== state.channelsSeq) return;
+      var guildSelect = $('#destGuildSelect');
+      if (guildSelect && guildSelect.value && guildSelect.value !== guildId) return;
+      state.loadedChannelsGuildId = guildId;
+      state.loadedChannelsPreferredId = preferredChannelId || '';
       var channels = data.channels || [];
       channelSelect.textContent = '';
       if (!channels.length) {
@@ -423,6 +456,9 @@ export function dashboardClientScript() {
         channelSelect.appendChild(opt);
       });
     }).catch(function (err) {
+      if (seq !== state.channelsSeq) return;
+      state.loadedChannelsGuildId = null;
+      state.loadedChannelsPreferredId = '';
       channelSelect.textContent = '';
       channelSelect.appendChild(el('option', { value: '', text: 'Could not load channels' }));
       toast(err.message, 'error');
@@ -531,17 +567,27 @@ export function dashboardClientScript() {
     if (inviteHost && inviteEmpty) {
       inviteHost.textContent = '';
       inviteEmpty.hidden = needsBot.length > 0;
+      var statusNote = !state.me.hasToken
+        ? 'Save your Discord token in Settings first'
+        : !state.me.botOnline
+          ? 'Connect your Discord client in Settings, then refresh'
+          : 'Join with your token account in Discord, then refresh';
+      var statusBadge = !state.me.hasToken
+        ? 'No token'
+        : !state.me.botOnline
+          ? 'Client offline'
+          : 'Token not in server';
       needsBot.forEach(function (s) {
         inviteHost.appendChild(el('li', { class: 'server-row' },
           el('div', { class: 'server-meta' },
             makeServerAvatar(s),
             el('div', { class: 'server-name' },
               el('b', { text: s.name }),
-              el('span', { text: s.id + ' • Join with your token account in Discord, then refresh' })
+              el('span', { text: s.id + ' • ' + statusNote })
             )
           ),
           el('div', { class: 'server-acts' },
-            el('span', { class: 'chip', text: 'Token not in server' })
+            el('span', { class: 'chip', text: statusBadge })
           )
         ));
       });
@@ -578,19 +624,19 @@ export function dashboardClientScript() {
 
       var tr = el('tr', null,
         el('th', { scope: 'row' },
-          el('div', { text: '@' + ev.username + ' (' + ev.display_name + ')' }),
-          el('div', { class: 'hint mono', text: ev.user_id })
+          el('div', { text: '@' + (ev.username || 'unknown') + ' (' + (ev.display_name || ev.username || 'unknown') + ')' }),
+          el('div', { class: 'hint mono', text: ev.user_id || '—' })
         ),
         el('td', { 'data-label': 'Admin status' },
           el('span', { class: ev.is_admin ? 'chip amber' : 'chip ev', text: adminLabel }),
           rolesText ? el('div', { class: 'hint', text: rolesText }) : null
         ),
         el('td', { 'data-label': 'Source server' },
-          el('div', { text: ev.guild_name }),
-          el('div', { class: 'hint mono', text: ev.guild_id })
+          el('div', { text: ev.guild_name || ev.guild_id || 'Unknown server' }),
+          el('div', { class: 'hint mono', text: ev.guild_id || '—' })
         ),
         el('td', { 'data-label': 'Joined' },
-          el('div', { text: new Date(ev.joined_at).toLocaleString() })
+          el('div', { text: formatJoinDate(ev.joined_at) })
         ),
         el('td', { 'data-label': 'Delivery' },
           el('span', { class: delivered ? 'chip ev' : 'chip red', text: delivered ? 'Sent' : 'Failed' }),
@@ -633,10 +679,7 @@ export function dashboardClientScript() {
   }
 
   function scheduleStatusPoll(attemptsLeft) {
-    if (state.pollTimer) {
-      clearTimeout(state.pollTimer);
-      state.pollTimer = null;
-    }
+    cancelStatusPoll();
     if (attemptsLeft <= 0) return;
     state.pollTimer = setTimeout(function () {
       state.pollTimer = null;
@@ -733,6 +776,7 @@ export function dashboardClientScript() {
           return;
         }
         syncInputAria(tokenInput, false);
+        cancelStatusPoll();
         var rawToken = tokenInput.value.trim();
         if (msg) { msg.textContent = ''; msg.className = 'form-msg'; }
         busy(btn, true, 'Connecting');
@@ -780,6 +824,7 @@ export function dashboardClientScript() {
           danger: true
         }).then(function (yes) {
           if (!yes) return;
+          cancelStatusPoll();
           busy(clearTokenBtn, true, 'Clearing');
           api('/api/me/token', { body: { clear: true } }).then(function () {
             tokenTouched = false;
@@ -804,13 +849,21 @@ export function dashboardClientScript() {
     if (guildSelect) {
       guildSelect.addEventListener('change', function () {
         guildSelect.dataset.edited = '1';
-        if (channelSelect) delete channelSelect.dataset.edited;
+        guildSelect.setCustomValidity('');
+        guildSelect.removeAttribute('aria-invalid');
+        if (channelSelect) {
+          delete channelSelect.dataset.edited;
+          channelSelect.setCustomValidity('');
+          channelSelect.removeAttribute('aria-invalid');
+        }
         loadChannelsForGuild(guildSelect.value, null);
       });
     }
     if (channelSelect) {
       channelSelect.addEventListener('change', function () {
         channelSelect.dataset.edited = '1';
+        channelSelect.setCustomValidity('');
+        channelSelect.removeAttribute('aria-invalid');
       });
     }
 
@@ -829,6 +882,22 @@ export function dashboardClientScript() {
         e.preventDefault();
         var msg = $('#destMsg');
         var btn = $('#saveDestBtn');
+        var selectedGuild = guildSelect ? guildSelect.value : '';
+        var selectedChannel = channelSelect ? channelSelect.value : '';
+        if (!selectedGuild && guildSelect) {
+          guildSelect.setCustomValidity('Choose a destination server.');
+          guildSelect.setAttribute('aria-invalid', 'true');
+          guildSelect.reportValidity();
+          guildSelect.focus();
+          return;
+        }
+        if (!selectedChannel && channelSelect) {
+          channelSelect.setCustomValidity('Choose a destination text channel.');
+          channelSelect.setAttribute('aria-invalid', 'true');
+          channelSelect.reportValidity();
+          channelSelect.focus();
+          return;
+        }
         var dmVal = dmInput ? dmInput.value.trim() : '';
         if (dmVal && !/^\\d{17,20}$/.test(dmVal)) {
           dmInput.setCustomValidity('Discord User ID must be 17 to 20 digits.');
@@ -841,11 +910,13 @@ export function dashboardClientScript() {
         busy(btn, true, 'Saving');
         api('/api/me/destination', {
           body: {
-            destinationGuildId: guildSelect.value,
-            destinationChannelId: $('#destChannelSelect').value,
+            destinationGuildId: selectedGuild,
+            destinationChannelId: selectedChannel,
             adminDmUserId: dmVal || null
           }
         }).then(function () {
+          state.loadedChannelsGuildId = selectedGuild;
+          state.loadedChannelsPreferredId = selectedChannel;
           if (guildSelect) delete guildSelect.dataset.edited;
           if (channelSelect) delete channelSelect.dataset.edited;
           if (dmInput) delete dmInput.dataset.edited;
@@ -868,6 +939,7 @@ export function dashboardClientScript() {
           return refreshAll();
         }).catch(function (err) {
           toast(err.message, 'error');
+          return refreshAll().catch(function () {});
         }).then(function () { busy(testBtn, false); });
       });
     }

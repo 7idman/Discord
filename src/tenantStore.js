@@ -352,12 +352,15 @@ export function createTenantStore(config, { client: injectedClient = null } = {}
     },
 
     async listEvents(tenantId, { limit = 50, query = "" } = {}) {
+      const safeLimit = Number.isFinite(Number(limit))
+        ? Math.min(Math.max(1, Math.trunc(Number(limit))), 500)
+        : 50;
       const { data, error } = await client
         .from("discord_member_events")
         .select("*")
         .eq("tenant_id", tenantId)
         .order("joined_at", { ascending: false })
-        .limit(limit);
+        .limit(safeLimit);
       if (error) throw databaseError("list events", error);
       let rows = data ?? [];
       if (query) {

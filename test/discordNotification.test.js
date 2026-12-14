@@ -158,3 +158,138 @@ test("reports one failed destination without blocking the other", async () => {
   assert.equal(result.errors[0].destination, "admin_log_channel");
   assert.match(result.errors[0].message, /sendable text channel/);
 });
+
+test("supports discord.js-selfbot-v13 isText() channels, rejects voice channels, and guards missing avatar/displayName", async () => {
+  const sent = [];
+  const textChannelV13 = {
+    id: "523456789012345678",
+    guildId: "623456789012345678",
+    type: "GUILD_TEXT",
+    isText: () => true,
+    isVoice: () => false,
+    send: async (message) => sent.push(message),
+  };
+  const voiceChannelV13 = {
+    id: "523456789012345679",
+    guildId: "623456789012345678",
+    type: "GUILD_VOICE",
+    isText: () => true,
+    isVoice: () => true,
+    send: async (message) => sent.push(message),
+  };
+
+  const client = {
+    users: { fetch: async () => null },
+    channels: {
+      fetch: async (id) =>
+        id === textChannelV13.id ? textChannelV13 : voiceChannelV13,
+    },
+  };
+
+  const partialMember = {
+    displayName: undefined,
+    guild: { id: "111111111111111111", name: undefined, ownerId: null, memberCount: 3 },
+    user: {
+      id: "223456789012345678",
+      username: "partial_user",
+      discriminator: "0",
+      bot: false,
+      createdAt: new Date("2026-08-01T00:00:00Z"),
+      displayAvatarURL: () => null,
+    },
+    permissions: { has: () => false },
+    roles: { cache: new Map() },
+  };
+
+  const okRes = await notifyAdmin({
+    client,
+    member: partialMember,
+    destinations: {
+      channels: [{ channelId: textChannelV13.id, destinationGuildId: "623456789012345678" }],
+      dmUsers: [],
+    },
+    eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe4",
+    joinedAt: new Date("2026-09-04T12:00:00Z"),
+  });
+  assert.equal(okRes.adminChannelMessageSent, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].embeds[0].thumbnail, null);
+
+  const voiceRes = await notifyAdmin({
+    client,
+    member: createMember(),
+    destinations: {
+      channels: [{ channelId: voiceChannelV13.id, destinationGuildId: "623456789012345678" }],
+      dmUsers: [],
+    },
+    eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe5",
+    joinedAt: new Date("2026-09-04T12:00:00Z"),
+  });
+  assert.equal(voiceRes.adminChannelMessageSent, false);
+  assert.match(voiceRes.errors[0].message, /sendable text channel/);
+});
+
+test("falls back to plain text on generic embed rejections (400/50035) but rethrows 429 rate limits", async () => {
+  const sent = [];
+  const embedRejectedChannel = {
+    id: "523456789012345680",
+    type: "GUILD_TEXT",
+    isText: () => true,
+    isVoice: () => false,
+    send: async (payload) => {
+      if (payload.embeds?.length) {
+        throw new Error("Invalid Form Body (50035): embeds disabled");
+      }
+      sent.push(payload);
+    },
+  };
+  const rateLimitedChannel = {
+    id: "523456789012345681",
+    type: "GUILD_TEXT",
+    isText: () => true,
+    isVoice: () => false,
+    send: async () => {
+      const err = new Error("You are being rate limited.");
+      err.status = 429;
+      err.retryAfter = 1.5;
+      throw err;
+    },
+  };
+
+  const client = {
+    users: { fetch: async () => null },
+    channels: {
+      fetch: async (id) =>
+        id === embedRejectedChannel.id
+          ? embedRejectedChannel
+          : rateLimitedChannel,
+    },
+  };
+
+  const fallbackRes = await notifyAdmin({
+    client,
+    member: createMember(),
+    destinations: {
+      channels: [{ channelId: embedRejectedChannel.id }],
+      dmUsers: [],
+    },
+    eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe6",
+    joinedAt: new Date("2026-09-04T12:00:00Z"),
+  });
+  assert.equal(fallbackRes.adminChannelMessageSent, true);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].content, /User ID:/);
+
+  const rlRes = await notifyAdmin({
+    client,
+    member: createMember(),
+    destinations: {
+      channels: [{ channelId: rateLimitedChannel.id }],
+      dmUsers: [],
+    },
+    eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe7",
+    joinedAt: new Date("2026-09-04T12:00:00Z"),
+  });
+  assert.equal(rlRes.adminChannelMessageSent, false);
+  assert.match(rlRes.errors[0].message, /rate limited/i);
+});

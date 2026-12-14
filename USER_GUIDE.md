@@ -1,6 +1,6 @@
 # JoinWatch — user guide (non-developer)
 
-This guide is for people using a **running** JoinWatch site, not for writing code.
+This guide is for people using a **running** JoinWatch site, not for writing code. You can also read a quick version right inside the website at `/guide`.
 
 ---
 
@@ -66,10 +66,10 @@ You should only ever see confirmation that a token is saved (and the last 4 char
 This is the private place alerts should go (for example a private channel only you and your admins can see).
 
 1. Open **Overview** (or Destination) in the Control Centre.
-2. Choose the server and channel.
-3. Save.
+2. Choose the server and a text channel, announcement channel, or thread (voice/stage channels are filtered out automatically).
+3. Save (and optionally add a backup Admin DM User ID).
 
-Discord does not allow bots/self-bots into normal Group DMs the same way; a private server channel is the usual approach.
+Discord does not allow bots/self-bots into normal Group DMs the same way; a private server channel is the usual approach. If a channel blocks embeds, JoinWatch automatically falls back to a clean plain-text alert so you do not miss joins.
 
 ---
 

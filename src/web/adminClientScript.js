@@ -737,6 +737,12 @@ export function adminClientScript() {
   function refreshAll() {
     return api('/api/admin/overview').then(function (data) {
       state.overview = data;
+      if (state.inspected && state.inspected.tenant && Array.isArray(data.tenants)) {
+        var stillExists = data.tenants.some(function (t) {
+          return t.tenantId === state.inspected.tenant.tenantId;
+        });
+        if (!stillExists) state.inspected = null;
+      }
       renderOverview();
       renderTenantsTable();
       renderEventsTable();

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { notifyAdmin } from "./discordNotification.js";
+import { isGuildTextChannel, notifyAdmin } from "./discordNotification.js";
 import {
   accountAgeInDays,
   formatUserHandle,
@@ -131,11 +131,7 @@ async function handleSetDestination(message, args, { client, routeStore, config 
     }
   }
 
-  if (
-    !targetChannel ||
-    !targetChannel.isTextBased?.() ||
-    typeof targetChannel.send !== "function"
-  ) {
+  if (!isGuildTextChannel(targetChannel)) {
     await respondToSelfMessage(
       message,
       "Choose a valid text channel or thread inside a server as the destination.",

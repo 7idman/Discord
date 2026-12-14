@@ -270,7 +270,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
   function createSessionCookie(sessionData, request) {
     const secure = isHttpsRequest(request, config?.publicBaseUrl);
     const names = cookieNames(secure);
-    const now = Date.now();
+    const now = Math.max(Date.now(), sessionData.minIat ?? 0);
     const payload = {
       sid: randomBytes(12).toString("hex"),
       userId: sessionData.userId,
@@ -302,10 +302,15 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
   function clearSessionCookies(request) {
     const secure = isHttpsRequest(request, config?.publicBaseUrl);
     const names = cookieNames(secure);
-    return [
+    const cleared = [
       clearCookie(names.session, { secure }),
       clearCookie(names.state, { secure }),
     ];
+    if (secure) {
+      cleared.push(clearCookie("dj_session", { secure: false }));
+      cleared.push(clearCookie("dj_oauth_state", { secure: false }));
+    }
+    return cleared;
   }
 
   return Object.freeze({
