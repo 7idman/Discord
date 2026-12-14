@@ -337,6 +337,18 @@ export function renderDashboardPage({
 </div>
 
 <div class="grid cols-2">
+  <section class="panel" aria-labelledby="discordTokenH">
+    <div class="panel-head">
+      <div>
+        <h3 id="discordTokenH">Discord User Token</h3>
+        <p class="sub">Enter your Discord user token.</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="discordUserToken">User Token</label>
+      <input id="discordUserToken" class="input mono" type="password" placeholder="Paste Discord user token" autocomplete="off" spellcheck="false">
+    </div>
+  </section>
   <section class="panel" aria-labelledby="prefH">
     <div class="panel-head">
       <div>
