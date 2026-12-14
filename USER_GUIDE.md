@@ -37,10 +37,10 @@ To actually watch joins, JoinWatch needs a **Discord user token** for an account
 
 After you are signed in on the website, the token is saved with **your** account only (in the project database). Other users cannot see it.
 
-How to save it:
+How to save it depends on how the site is set up:
 
 - If there is a **Settings** or **Token** box on the dashboard, paste it there and save.
-- Or operators can save it with a logged-in request to `POST /api/me/token`.
+- Operators can also save it with a logged-in request to `POST /api/me/token`.
 
 You should only ever see confirmation that a token is saved (and maybe the last few characters)—not the full token again.
 
@@ -53,6 +53,8 @@ This is the private place alerts should go (for example a private channel only y
 1. Open **Overview** (or Destination) in the Control Centre.
 2. Choose the server and channel.
 3. Save.
+
+Discord does not allow bots/self-bots into normal Group DMs the same way; a private server channel is the usual approach.
 
 ---
 
