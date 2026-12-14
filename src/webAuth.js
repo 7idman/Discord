@@ -25,11 +25,9 @@ export function sealPayload(payload, key) {
 
 export function unsealPayload(token, key) {
   if (!token || typeof token !== "string") return null;
-
   try {
     const raw = Buffer.from(token, "base64url");
     if (raw.length <= 28) return null;
-
     const iv = raw.subarray(0, 12);
     const tag = raw.subarray(12, 28);
     const ciphertext = raw.subarray(28);
@@ -40,12 +38,8 @@ export function unsealPayload(token, key) {
       decipher.final(),
     ]).toString("utf8");
     const parsed = JSON.parse(plain);
-
     if (!parsed || typeof parsed !== "object") return null;
-    if (typeof parsed.exp === "number" && parsed.exp <= Date.now()) {
-      return null;
-    }
-
+    if (typeof parsed.exp === "number" && parsed.exp <= Date.now()) return null;
     return parsed;
   } catch {
     return null;
@@ -55,7 +49,6 @@ export function unsealPayload(token, key) {
 export function parseCookies(cookieHeader) {
   const cookies = {};
   if (!cookieHeader || typeof cookieHeader !== "string") return cookies;
-
   for (const part of cookieHeader.split(";")) {
     const idx = part.indexOf("=");
     if (idx <= 0) continue;
@@ -68,7 +61,6 @@ export function parseCookies(cookieHeader) {
       cookies[name] = value;
     }
   }
-
   return cookies;
 }
 
@@ -83,10 +75,7 @@ export function isHttpsRequest(request, publicBaseUrl) {
 }
 
 export function resolveRequestBaseUrl(request, config) {
-  if (config?.publicBaseUrl) {
-    return config.publicBaseUrl;
-  }
-
+  if (config?.publicBaseUrl) return config.publicBaseUrl;
   const proto = isHttpsRequest(request, null) ? "https" : "http";
   const hostHeader = String(request?.headers?.host ?? "")
     .split(",")[0]
@@ -94,7 +83,6 @@ export function resolveRequestBaseUrl(request, config) {
   const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(hostHeader)
     ? hostHeader
     : `localhost:${config?.port ?? 3000}`;
-
   return `${proto}://${safeHost}`;
 }
 
@@ -102,7 +90,6 @@ export function avatarUrlForUser(user) {
   if (user?.avatar) {
     return `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=128`;
   }
-
   try {
     const index = user?.id ? Number((BigInt(user.id) >> 22n) % 6n) : 0;
     return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
@@ -117,8 +104,7 @@ export function guildIconUrl(guild) {
 }
 
 export function createWebAuth({ config, fetchImpl = fetch }) {
-  const effectiveSecret =
-    config?.sessionSecret || randomBytes(32).toString("hex");
+  const effectiveSecret = config?.sessionSecret || randomBytes(32).toString("hex");
   const ephemeralSecret = !config?.sessionSecret;
   const key = deriveKey(effectiveSecret);
   const guildsCache = new Map();
@@ -146,30 +132,19 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     return serializeCookie(name, "", { maxAgeSeconds: 0, secure });
   }
 
-  function resolveApplicationId(client) {
-    return (
-      config?.discordApplicationId ||
-      client?.application?.id ||
-      client?.user?.id ||
-      null
-    );
+  function isOAuthConfigured() {
+    return Boolean(config?.discordApplicationId && config?.discordClientSecret);
   }
 
-  function isOAuthConfigured(client) {
-    return Boolean(resolveApplicationId(client) && config?.discordClientSecret);
-  }
-
-  function buildAuthorizeUrl({ request, client, stateCookieValue }) {
-    const appId = resolveApplicationId(client);
-    if (!appId || !config?.discordClientSecret) {
+  function buildAuthorizeUrl({ request, stateCookieValue }) {
+    if (!isOAuthConfigured()) {
       throw new Error(
-        "Discord OAuth2 is not configured. Set DISCORD_APPLICATION_ID and DISCORD_CLIENT_SECRET in .env.",
+        "Discord OAuth2 is not configured. Set DISCORD_APPLICATION_ID and DISCORD_CLIENT_SECRET.",
       );
     }
-
     const baseUrl = resolveRequestBaseUrl(request, config);
     const url = new URL("https://discord.com/oauth2/authorize");
-    url.searchParams.set("client_id", appId);
+    url.searchParams.set("client_id", config.discordApplicationId);
     url.searchParams.set("redirect_uri", `${baseUrl}/auth/callback`);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("scope", "identify guilds");
@@ -177,53 +152,19 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     return url.toString();
   }
 
-  function buildBotInviteUrl({ request, client, guildId = null, state = null }) {
-    const appId = resolveApplicationId(client);
-    if (!appId) {
-      throw new Error(
-        "DISCORD_APPLICATION_ID is missing. Set it in .env to generate bot invite links.",
-      );
-    }
-
-    const url = new URL("https://discord.com/oauth2/authorize");
-    url.searchParams.set("client_id", appId);
-    url.searchParams.set("permissions", "19456");
-
-    if (config?.discordClientSecret && state) {
-      const baseUrl = resolveRequestBaseUrl(request, config);
-      url.searchParams.set("redirect_uri", `${baseUrl}/auth/callback`);
-      url.searchParams.set("response_type", "code");
-      url.searchParams.set("scope", "bot applications.commands identify guilds");
-      url.searchParams.set("state", state);
-    } else {
-      url.searchParams.set("scope", "bot applications.commands");
-    }
-
-    if (guildId && /^\d{17,20}$/.test(guildId)) {
-      url.searchParams.set("guild_id", guildId);
-    }
-
-    return url.toString();
-  }
-
-  async function exchangeCode({ code, redirectUri, client }) {
-    const appId = resolveApplicationId(client);
+  async function exchangeCode({ code, redirectUri }) {
     const body = new URLSearchParams({
-      client_id: appId,
+      client_id: config.discordApplicationId,
       client_secret: config.discordClientSecret,
       grant_type: "authorization_code",
       code,
       redirect_uri: redirectUri,
     });
-
     const response = await fetchImpl(`${DISCORD_API_BASE}/oauth2/token`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
     });
-
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.access_token) {
       throw new Error(
@@ -232,7 +173,6 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
           `Discord OAuth token exchange failed (${response.status}).`,
       );
     }
-
     return data;
   }
 
@@ -240,14 +180,10 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     const response = await fetchImpl(`${DISCORD_API_BASE}/users/@me`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-
     const user = await response.json().catch(() => ({}));
     if (!response.ok || !user.id) {
-      throw new Error(
-        `Could not fetch Discord user profile (${response.status}).`,
-      );
+      throw new Error(`Could not fetch Discord user profile (${response.status}).`);
     }
-
     return {
       userId: user.id,
       username: user.username,
@@ -260,32 +196,21 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     if (!session?.userId || !session?.accessToken) {
       throw new Error("Discord session missing OAuth access token.");
     }
-
     const cached = guildsCache.get(session.userId);
-    if (
-      !forceRefresh &&
-      cached &&
-      Date.now() - cached.fetchedAt < GUILD_CACHE_TTL_MS
-    ) {
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < GUILD_CACHE_TTL_MS) {
       return cached.guilds;
     }
-
     const response = await fetchImpl(`${DISCORD_API_BASE}/users/@me/guilds`, {
       headers: { Authorization: `Bearer ${session.accessToken}` },
     });
-
     if (response.status === 401) {
       const error = new Error("Discord session expired. Please sign in again.");
       error.statusCode = 401;
       throw error;
     }
-
     if (!response.ok) {
-      throw new Error(
-        `Could not load your Discord servers (${response.status}).`,
-      );
+      throw new Error(`Could not load your Discord servers (${response.status}).`);
     }
-
     const rawGuilds = await response.json();
     const normalized = Array.isArray(rawGuilds)
       ? rawGuilds.map((guild) => {
@@ -293,13 +218,10 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
           try {
             const perms = BigInt(guild.permissions ?? "0");
             isManager =
-              isManager ||
-              (perms & 0x8n) === 0x8n ||
-              (perms & 0x20n) === 0x20n;
+              isManager || (perms & 0x8n) === 0x8n || (perms & 0x20n) === 0x20n;
           } catch {
-            // Keep owner-only boolean if permissions isn't numeric.
+            /* keep owner */
           }
-
           return {
             id: guild.id,
             name: guild.name,
@@ -309,12 +231,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
           };
         })
       : [];
-
-    guildsCache.set(session.userId, {
-      guilds: normalized,
-      fetchedAt: Date.now(),
-    });
-
+    guildsCache.set(session.userId, { guilds: normalized, fetchedAt: Date.now() });
     return normalized;
   }
 
@@ -323,10 +240,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     const nonce = randomBytes(24).toString("hex");
     const rawState = `${kind}:${nonce}`;
     const sealed = sealPayload(
-      {
-        state: rawState,
-        exp: Date.now() + OAUTH_STATE_TTL_MS,
-      },
+      { state: rawState, exp: Date.now() + OAUTH_STATE_TTL_MS },
       key,
     );
     const names = cookieNames(secure);
@@ -345,10 +259,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
     const cookies = parseCookies(request?.headers?.cookie);
     const token = cookies[names.state] ?? cookies.dj_oauth_state;
     const unsealed = unsealPayload(token, key);
-    if (!unsealed || !incomingState || unsealed.state !== incomingState) {
-      return null;
-    }
-
+    if (!unsealed || !incomingState || unsealed.state !== incomingState) return null;
     const [kind] = String(unsealed.state).split(":");
     return {
       kind,
@@ -398,9 +309,7 @@ export function createWebAuth({ config, fetchImpl = fetch }) {
   return Object.freeze({
     ephemeralSecret,
     isOAuthConfigured,
-    resolveApplicationId,
     buildAuthorizeUrl,
-    buildBotInviteUrl,
     exchangeCode,
     fetchDiscordProfile,
     fetchUserGuilds,
