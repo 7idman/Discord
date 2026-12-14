@@ -1,105 +1,113 @@
 # JoinWatch
 
-JoinWatch is a Discord server-join monitoring service with a web Control Centre, per-user workspaces, configurable alert destinations, and searchable join history.
+Multi-tenant Discord **join monitoring** Control Centre.
 
-> **Important architecture note:** the current runtime uses `discord.js-selfbot-v13` and authenticates with a Discord user-account token. It is not currently an ordinary Discord bot installation. The self-bot library is archived, and Discord warns that automating a user account is prohibited and can result in account action. Do not use a primary/personal account or expose its token. This project should be migrated to Discord's supported bot model before being offered as a general public service.
+Each person:
 
-## Discord credential: user token vs bot token
+1. Signs in with **Discord** (normal website login).
+2. Pastes **their own Discord user token** in the app (saved only for them in Supabase).
+3. Gets **their own** self-bot connection, servers list, destination channel, and join history.
 
-Yes: `DISCORD_USER_TOKEN` is a **personal Discord user-account token**. In the current code, that credential is supplied to the self-bot client so the process connects as that user account. It is not a Discord application bot token, and it is not the same thing as the OAuth2 credentials used when a person signs in to the web dashboard.
+Users never share tokens or data with each other.
 
-This distinction matters:
+> **Warning:** Automating a Discord *user* account (self-bot) breaks Discord’s rules. Accounts can be locked or banned. Prefer an official bot for anything serious. Never use your main account token.
 
-- A **user token** authenticates a human Discord account. Automating that account as a self-bot is not supported by Discord and can put the account at risk. Do not use a primary account, collect customer user tokens, or offer this as a production integration.
-- A **bot token** belongs to a Discord application and authenticates an official bot user installed into servers with the appropriate permissions. This is the supported integration model this project should migrate to.
-- **OAuth2 dashboard sign-in** identifies the person using JoinWatch; it does not itself connect a Discord bot or grant permission to monitor server joins.
+---
 
-The current configuration is a legacy self-bot implementation. This README documents what the existing variable means; it is not an endorsement or a setup guide for self-bot use. Never share a user token in chat, screenshots, support tickets, or source control.
+## How it works (plain English)
 
-## Multi-tenant status
+| Step | What happens |
+|------|----------------|
+| Sign in | You click “Continue with Discord”. That only identifies *you* on the website. |
+| Save token | After login, you paste your Discord **user token**. The server stores it in **your** Supabase row only. |
+| Client starts | The server opens a private Discord connection **for you alone**. Other users’ connections are separate. |
+| Joins | When someone joins a server *your* account can see, and that server is on *your* watch list, JoinWatch logs it for you and can post to *your* private channel. |
 
-The dashboard/database may expose user workspaces, but the Discord runtime currently loads one process-wide credential. That means it is **not yet independently multi-tenant at the Discord-connection layer**: customers do not each have an isolated, supported Discord integration simply because they have separate dashboard accounts.
+There is **no** shared global token in `.env`. Each logged-in user brings their own.
 
-See [MULTI_TENANT_PLAN.md](./MULTI_TENANT_PLAN.md) for the recommended supported architecture and migration stages.
+### Saving your user token
 
-## What it does
+`POST /api/me/token` with body `{ "token": "your_token_here" }`
 
-- Provides a web dashboard with Discord OAuth sign-in.
-- Stores isolated monitoring workspaces and destination settings in Supabase.
-- Tracks member-join events for monitored servers.
-- Sends join notifications to configured channels or backup recipients.
-- Shows recent join activity and searchable event history.
-- Provides health and readiness endpoints for deployment monitoring.
+Clearing it: `{ "clear": true }`.
 
-## Current package status
+The API never returns the full token again—only whether one is saved (`hasToken`) and the last 4 characters (`tokenLast4`).
 
-The repository currently pins `discord.js-selfbot-v13@3.7.1`. The upstream project is archived and the npm package is deprecated. The newer `@lng2004/discord.js-selfbot-v13@3.7.2` is not a verified maintained continuation; its own package notice says the project is archived and warns that differently named distributions are not associated with the original library.
+---
 
-For that reason, this repository does **not** automatically replace 3.7.1 with 3.7.2. A version-number increase alone is not a trustworthy dependency upgrade. Review package provenance and migrate to the supported Discord bot API before production use.
+## Setup
 
-## Requirements
+### 1. Supabase
 
-- Node.js 20 or newer.
-- A Supabase project and the required SQL migrations.
-- A Discord application configured for OAuth2 sign-in.
-- A deployment environment that can keep the service running.
-- Environment variables configured by the instance operator.
+In the Supabase SQL editor, run every file under `supabase/migrations/` **in name order**, including:
 
-## Configuration
+`20261214000000_per_user_discord_token.sql`
 
-Copy `.env.example` to `.env` for local development and fill the required values:
+You need the **service role** key on the server only (never in the browser).
 
-- `DISCORD_USER_TOKEN` — currently used by the self-bot runtime. Treat it as a full-account credential. Never paste it into the web dashboard, commit it, or share it.
-- `DISCORD_APPLICATION_ID` and `DISCORD_CLIENT_SECRET` — Discord OAuth2 application credentials for dashboard sign-in.
-- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` — server-side Supabase credentials. Keep the service-role key private.
-- `SESSION_SECRET` — a long random secret for persistent signed sessions.
-- `PUBLIC_BASE_URL` — the public URL of the deployed service.
-- `PORT` — web server port; defaults to `3000`.
+### 2. Discord application (website login)
 
-The runtime currently also accepts `DISCORD_BOT_TOKEN` as a fallback environment variable, but that does not make the self-bot client a supported bot client. Do not assume a bot token can replace the user token.
+1. Create an application in the Discord Developer Portal.
+2. Under **OAuth2 → Redirects**, add:
 
-## Database setup
+   - Local: `http://localhost:3000/auth/callback`
+   - Production: `https://YOUR-DOMAIN/auth/callback`
 
-Run the SQL migration files in `supabase/migrations/` in chronological order in the Supabase SQL Editor. Keep the Supabase service-role key on the server only.
+3. Copy **Application ID** and **Client Secret** into `.env`.
 
-## Run locally
+### 3. Environment
+
+Copy `.env.example` → `.env` and fill:
+
+```env
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=eyJ...
+DISCORD_APPLICATION_ID=...
+DISCORD_CLIENT_SECRET=...
+SESSION_SECRET=long-random-string-at-least-16-chars
+PUBLIC_BASE_URL=http://localhost:3000
+PORT=3000
+```
+
+Do **not** put a global `DISCORD_USER_TOKEN` in `.env` for multi-tenant use.
+
+### 4. Run
 
 ```bash
 npm install
-npm run check
 npm start
 ```
 
-Open `http://localhost:3000` after the service starts.
+Open the site → sign in with Discord → save your user token via `POST /api/me/token` → add servers and destination in the Control Centre.
 
-## Deploy on Railway
+---
 
-1. Create a Railway project and deploy this GitHub repository.
-2. Configure the required environment variables in Railway's Variables panel.
-3. Generate a public domain under the service's Networking settings.
-4. Set `PUBLIC_BASE_URL` to that HTTPS domain.
-5. Add `https://YOUR-DOMAIN/auth/callback` to the Discord application's OAuth2 Redirects.
-6. Set the Railway health-check path to `/health`.
+## API (after Discord OAuth cookie session)
 
-The Dockerfile installs dependencies from `package.json`. A committed lockfile should be added before relying on fully reproducible production builds.
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/me` | Profile, tenant, `hasToken`, `tokenLast4`, client status |
+| POST | `/api/me/token` | `{ "token": "..." }` or `{ "clear": true }` |
+| GET/POST | `/api/me/servers` | List / add monitored servers |
+| DELETE | `/api/me/servers/:id` | Remove a server |
+| GET | `/api/me/guilds` | Guilds from OAuth `guilds` scope |
+| POST | `/api/me/destination` | Private alert channel |
+| POST | `/api/me/settings` | Preferences |
+| GET | `/api/me/events` | Join history |
+| POST | `/api/me/test` | Write a test join into *your* history |
+| GET | `/health` / `/ready` | Ops checks |
 
-## Using the web Control Centre
+---
 
-See [USER_GUIDE.md](./USER_GUIDE.md) for the non-developer dashboard walkthrough. That guide covers using an already deployed instance; it does not ask dashboard users to handle server secrets.
+## Security
 
-## Developer commands
+- User tokens are stored **raw** in Supabase (as requested). Only the **service role** should read that column.
+- The browser only sees `hasToken` / `tokenLast4`.
+- Guard `SUPABASE_SERVICE_ROLE_KEY` and `SESSION_SECRET` like production secrets.
 
-| Command | Purpose |
-| --- | --- |
-| `npm start` | Start the web server and Discord client |
-| `npm run dev` | Start with Node watch mode |
-| `npm test` | Run the test suite |
-| `npm run check` | Run JavaScript syntax checks and tests |
-| `npm run invite` | Generate the configured Discord application invite URL |
+## Stack
 
-## Known limitations
-
-- The self-bot dependency is archived/deprecated and is not a safe long-term foundation.
-- The current OAuth/bot-invite wording and self-bot runtime need a coherent supported-bot migration.
-- The repository currently has no `package-lock.json`, so dependency installation is not fully reproducible.
-- A successful syntax check does not prove Discord Gateway, OAuth, Supabase, or deployment behaviour.
+- Node 20+
+- `discord.js-selfbot-v13` (one Client per user who saved a token)
+- `@supabase/supabase-js`
+- Pure Node HTTP server (no Express)
