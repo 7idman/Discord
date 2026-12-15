@@ -293,3 +293,70 @@ test("falls back to plain text on generic embed rejections (400/50035) but rethr
   assert.equal(rlRes.adminChannelMessageSent, false);
   assert.match(rlRes.errors[0].message, /rate limited/i);
 });
+
+test("uses cached channel before REST fetch, prioritizes channel before DM, and enforces ~1s default queue spacing", async () => {
+  const { createDeliveryQueue } = await import("../src/deliveryQueue.js");
+  const order = [];
+  let fetchCalled = false;
+
+  const cachedChannel = {
+    id: "523456789012345690",
+    guildId: "623456789012345678",
+    type: "GUILD_TEXT",
+    isText: () => true,
+    isVoice: () => false,
+    send: async () => {
+      order.push("channel");
+    },
+  };
+
+  const dmUser = {
+    id: "323456789012345678",
+    send: async () => {
+      order.push("dm");
+    },
+  };
+
+  const sleepDelays = [];
+  const queue = createDeliveryQueue({
+    sleepFn: async (ms) => {
+      sleepDelays.push(ms);
+    },
+  });
+
+  const client = {
+    channels: {
+      cache: new Map([[cachedChannel.id, cachedChannel]]),
+      fetch: async () => {
+        fetchCalled = true;
+        return null;
+      },
+    },
+    users: {
+      cache: new Map([[dmUser.id, dmUser]]),
+      fetch: async () => {
+        fetchCalled = true;
+        return null;
+      },
+    },
+  };
+
+  const res = await notifyAdmin({
+    client,
+    member: createMember(),
+    destinations: {
+      channels: [{ channelId: cachedChannel.id, destinationGuildId: "623456789012345678" }],
+      dmUsers: [{ userId: dmUser.id }],
+    },
+    eventId: "86f92e4e-9e52-42b7-bce6-0fda55740fe8",
+    joinedAt: new Date("2026-09-04T12:00:00Z"),
+    deliveryQueue: queue,
+  });
+
+  assert.equal(fetchCalled, false);
+  assert.equal(res.adminChannelMessageSent, true);
+  assert.equal(res.adminDmSent, true);
+  assert.deepEqual(order, ["channel", "dm"]);
+  assert.equal(sleepDelays.length, 1);
+  assert.ok(sleepDelays[0] >= 500 && sleepDelays[0] <= 1_000);
+});

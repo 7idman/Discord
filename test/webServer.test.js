@@ -225,6 +225,14 @@ function createTestHarness() {
   };
 }
 
+test("dashboard CSS wraps server rows cleanly without horizontal overflow", async () => {
+  const { CSS } = await import("../src/web/layout.js");
+  assert.match(CSS, /\.server-list\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(CSS, /\.server-row\{[^}]*flex-wrap:wrap/);
+  assert.match(CSS, /\.server-name span\{[^}]*overflow-wrap:anywhere/);
+  assert.match(CSS, /\.cols-main,\.cols-2\{grid-template-columns:minmax\(0,1fr\)\}/);
+});
+
 test("dashboard browser script parses cleanly with valid JS syntax", () => {
   assert.doesNotThrow(() => new Function(dashboardClientScript()));
 });

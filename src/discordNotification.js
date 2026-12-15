@@ -363,24 +363,6 @@ export async function notifyAdmin({
     ? (fn) => deliveryQueue.enqueue(fn)
     : (fn) => fn();
 
-  for (const dmTarget of resolved.dmUsers ?? []) {
-    attempts.push(
-      attempt({
-        destination: "admin_dm",
-        destinationType: "dm",
-        destinationGuildId: null,
-        destinationId: dmTarget.userId,
-        routeId: dmTarget.routeId,
-        operation: async () => {
-          await dispatch(async () => {
-            const admin = await client.users.fetch(dmTarget.userId);
-            await sendWithEmbedFallback(admin, message);
-          });
-        },
-      }),
-    );
-  }
-
   for (const channelTarget of resolved.channels ?? []) {
     attempts.push(
       attempt({
@@ -391,7 +373,9 @@ export async function notifyAdmin({
         routeId: channelTarget.routeId,
         operation: async () => {
           await dispatch(async () => {
-            const channel = await client.channels.fetch(channelTarget.channelId);
+            const channel =
+              client.channels?.cache?.get?.(channelTarget.channelId) ??
+              (await client.channels.fetch(channelTarget.channelId));
 
             if (!isSendableTextChannel(channel)) {
               throw new Error(
@@ -400,6 +384,26 @@ export async function notifyAdmin({
             }
 
             await sendWithEmbedFallback(channel, message);
+          });
+        },
+      }),
+    );
+  }
+
+  for (const dmTarget of resolved.dmUsers ?? []) {
+    attempts.push(
+      attempt({
+        destination: "admin_dm",
+        destinationType: "dm",
+        destinationGuildId: null,
+        destinationId: dmTarget.userId,
+        routeId: dmTarget.routeId,
+        operation: async () => {
+          await dispatch(async () => {
+            const admin =
+              client.users?.cache?.get?.(dmTarget.userId) ??
+              (await client.users.fetch(dmTarget.userId));
+            await sendWithEmbedFallback(admin, message);
           });
         },
       }),

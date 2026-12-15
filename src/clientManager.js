@@ -77,12 +77,14 @@ export function createClientManager({
     const userId = member.user.id;
     if (!entry.monitor.shouldProcessJoin(guildId, userId)) return;
 
-    const tenant = await store.getTenant(tenantId);
-    if (!tenant || entry.destroyed) return;
+    const [tenant, servers] = await Promise.all([
+      store.getTenant(tenantId),
+      store.getServers(tenantId),
+    ]);
+    if (!tenant || entry.destroyed || clients.get(tenantId) !== entry) return;
 
     if (tenant.ignoreBots !== false && member.user.bot) return;
 
-    const servers = await store.getServers(tenantId);
     const monitored = servers.some(
       (s) => s.guildId === guildId || s.guild_id === guildId,
     );
