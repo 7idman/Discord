@@ -1048,6 +1048,7 @@ export function startHealthServer({
 
         if (body.remove || body.action === "remove") {
           await store.removeServer(tenantId, guildId);
+          clientManager?.invalidateTenantCache?.(tenantId);
           sendJson(response, 200, { status: "removed", ok: true, removed: guildId });
           return;
         }
@@ -1072,6 +1073,7 @@ export function startHealthServer({
             guildId,
             guildName: resolvedName,
           });
+          clientManager?.invalidateTenantCache?.(tenantId);
           clientManager?.subscribeGuild?.(tenantId, guildId);
           sendJson(response, 200, {
             status: "added",
@@ -1093,6 +1095,7 @@ export function startHealthServer({
       if (deleteServerMatch && method === "DELETE") {
         const guildId = deleteServerMatch[1];
         await store.removeServer(tenantId, guildId);
+        clientManager?.invalidateTenantCache?.(tenantId);
         sendJson(response, 200, { status: "removed", ok: true, removed: guildId });
         return;
       }
@@ -1244,6 +1247,7 @@ export function startHealthServer({
           destinationChannelName: destinationChannelName ?? destinationChannelId,
           ...(adminDmUserId !== undefined ? { adminDmUserId } : {}),
         });
+        clientManager?.invalidateTenantCache?.(tenantId);
         sendJson(response, 200, { tenant: updated });
         return;
       }
@@ -1288,6 +1292,7 @@ export function startHealthServer({
             : {}),
           ...(adminDmUserId !== undefined ? { adminDmUserId } : {}),
         });
+        clientManager?.invalidateTenantCache?.(tenantId);
         sendJson(response, 200, { tenant: updated });
         return;
       }

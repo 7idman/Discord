@@ -294,7 +294,7 @@ test("falls back to plain text on generic embed rejections (400/50035) but rethr
   assert.match(rlRes.errors[0].message, /rate limited/i);
 });
 
-test("uses cached channel before REST fetch, prioritizes channel before DM, and enforces ~1s default queue spacing", async () => {
+test("uses cached channel before REST fetch, prioritizes channel before DM, and enforces fast burst queue spacing", async () => {
   const { createDeliveryQueue } = await import("../src/deliveryQueue.js");
   const order = [];
   let fetchCalled = false;
@@ -358,5 +358,5 @@ test("uses cached channel before REST fetch, prioritizes channel before DM, and 
   assert.equal(res.adminDmSent, true);
   assert.deepEqual(order, ["channel", "dm"]);
   assert.equal(sleepDelays.length, 1);
-  assert.ok(sleepDelays[0] >= 500 && sleepDelays[0] <= 1_000);
+  assert.ok(sleepDelays[0] > 0 && sleepDelays[0] <= 300);
 });

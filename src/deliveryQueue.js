@@ -22,8 +22,8 @@ function parseRetryAfterMs(error) {
 }
 
 export function createDeliveryQueue({
-  minDelayMs = 800,
-  maxDelayMs = 1_000,
+  minDelayMs = 150,
+  maxDelayMs = 300,
   sleepFn = sleep,
 } = {}) {
   let tail = Promise.resolve();

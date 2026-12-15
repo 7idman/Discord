@@ -31,6 +31,33 @@ export function createClientManager({
   const tenantLocks = new Map();
   /** @type {Map<string, Promise<void>>} */
   const statusChains = new Map();
+  /** @type {Map<string, { tenant: any, servers: any[], expiresAt: number }>} */
+  const tenantConfigCache = new Map();
+  const TENANT_CACHE_TTL_MS = 5_000;
+
+  function invalidateTenantCache(tenantId) {
+    if (tenantId) tenantConfigCache.delete(tenantId);
+    else tenantConfigCache.clear();
+  }
+
+  async function loadTenantAndServers(tenantId) {
+    const cached = tenantConfigCache.get(tenantId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { tenant: cached.tenant, servers: cached.servers };
+    }
+    const [tenant, servers] = await Promise.all([
+      store.getTenant(tenantId),
+      store.getServers(tenantId),
+    ]);
+    if (tenant) {
+      tenantConfigCache.set(tenantId, {
+        tenant,
+        servers,
+        expiresAt: Date.now() + TENANT_CACHE_TTL_MS,
+      });
+    }
+    return { tenant, servers };
+  }
 
   function withTenantLock(tenantId, task) {
     const prev = tenantLocks.get(tenantId) ?? Promise.resolve();
@@ -77,10 +104,7 @@ export function createClientManager({
     const userId = member.user.id;
     if (!entry.monitor.shouldProcessJoin(guildId, userId)) return;
 
-    const [tenant, servers] = await Promise.all([
-      store.getTenant(tenantId),
-      store.getServers(tenantId),
-    ]);
+    const { tenant, servers } = await loadTenantAndServers(tenantId);
     if (!tenant || entry.destroyed || clients.get(tenantId) !== entry) return;
 
     if (tenant.ignoreBots !== false && member.user.bot) return;
@@ -167,6 +191,7 @@ export function createClientManager({
   }
 
   async function stopEntry(tenantId, { silent = false } = {}) {
+    invalidateTenantCache(tenantId);
     const entry = clients.get(tenantId);
     if (!entry) return;
     entry.destroyed = true;
@@ -208,12 +233,14 @@ export function createClientManager({
         client.off?.("ready", finish);
         client.off?.("error", finish);
         client.off?.("invalidated", finish);
+        client.off?.("shardDisconnect", finish);
         resolve();
       };
       const timer = setTimeout(finish, readyGraceMs);
       client.once("ready", finish);
       client.once("error", finish);
       client.once("invalidated", finish);
+      client.once("shardDisconnect", finish);
     });
   }
 
@@ -517,6 +544,7 @@ export function createClientManager({
     startClient,
     stopClient,
     startAllFromStore,
+    invalidateTenantCache,
     getClient,
     subscribeGuild,
     getStatus,
