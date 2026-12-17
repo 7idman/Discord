@@ -42,7 +42,7 @@ function toCamelTenant(row) {
     destinationChannelId: row.destination_channel_id ?? null,
     destinationChannelName: row.destination_channel_name ?? null,
     adminDmUserId: row.admin_dm_user_id ?? null,
-    maxSourceServers: Number(row.max_source_servers ?? 40),
+    maxSourceServers: Number(row.max_source_servers ?? 100),
     monitorDestinationServer: Boolean(row.monitor_destination_server),
     ignoreBots: row.ignore_bots !== false,
     createdAt: row.created_at ?? null,

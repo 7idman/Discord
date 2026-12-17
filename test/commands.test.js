@@ -161,7 +161,7 @@ test("self-bot owner can set destination, test, view status, and remove servers 
 
   assert.equal(setDest.actions[0].type, "edit");
   assert.match(setDest.actions[0].content, /Global destination saved/);
-  assert.match(setDest.actions[0].content, /1\/40/);
+  assert.match(setDest.actions[0].content, /1\/100/);
   assert.equal(routeStore.isGuildMonitored(sourceGuild.id), true);
   assert.equal(routeStore.isGuildMonitored(destGuild.id), false);
 
@@ -178,7 +178,7 @@ test("self-bot owner can set destination, test, view status, and remove servers 
     routeStore,
     config,
   });
-  assert.match(statusMsg.actions[0].content, /1\/40/);
+  assert.match(statusMsg.actions[0].content, /1\/100/);
   assert.match(statusMsg.actions[0].content, /Source Community/);
 
   const testMsg = createMessage({
@@ -211,7 +211,7 @@ test("self-bot owner can set destination, test, view status, and remove servers 
     routeStore,
     config,
   });
-  assert.match(removeMsg.actions[0].content, /0\/40/);
+  assert.match(removeMsg.actions[0].content, /0\/100/);
   assert.equal(routeStore.isGuildMonitored(sourceGuild.id), false);
 
   const reAddMsg = createMessage({

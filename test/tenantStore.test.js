@@ -53,7 +53,7 @@ test("tenantStore verifies token columns, saves/clears per-user tokens without l
           destination_channel_id: null,
           destination_channel_name: null,
           admin_dm_user_id: null,
-          max_source_servers: 40,
+          max_source_servers: 100,
           monitor_destination_server: false,
           ignore_bots: true,
           discord_user_token: null,
@@ -139,7 +139,7 @@ test("tenantStore verifies token columns, saves/clears per-user tokens without l
   const store = createTenantStore({
     supabaseUrl: `http://127.0.0.1:${address.port}`,
     supabaseServiceRoleKey: "service-role-test",
-    maxSourceServers: 40,
+    maxSourceServers: 100,
   });
 
   await store.verifyConnection();

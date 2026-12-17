@@ -265,7 +265,7 @@ export function dashboardClientScript() {
     if (roDestSub) roDestSub.textContent = t.destinationGuildName || 'Pick a destination channel below';
 
     var count = t.monitoredServers.length;
-    var cap = t.maxSourceServers || 40;
+    var cap = t.maxSourceServers || 100;
     var roServers = $('#roServers');
     if (roServers) roServers.textContent = count + ' / ' + cap;
 
@@ -478,7 +478,7 @@ export function dashboardClientScript() {
   function renderServersView() {
     if (!state.servers || !state.me) return;
     var t = state.me.tenant;
-    var cap = t.maxSourceServers || 40;
+    var cap = t.maxSourceServers || 100;
     var monitored = state.servers.monitored || [];
     var available = state.servers.availableToMonitor || [];
     var needsBot = state.servers.needsBotInvite || [];

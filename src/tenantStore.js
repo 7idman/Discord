@@ -38,7 +38,7 @@ function toCamelTenant(row) {
     destinationChannelId: row.destination_channel_id ?? null,
     destinationChannelName: row.destination_channel_name ?? null,
     adminDmUserId: row.admin_dm_user_id ?? null,
-    maxSourceServers: Number(row.max_source_servers ?? 40),
+    maxSourceServers: Number(row.max_source_servers ?? 100),
     monitorDestinationServer: Boolean(row.monitor_destination_server),
     ignoreBots: row.ignore_bots !== false,
     hasToken: Boolean(row.discord_user_token),
@@ -318,7 +318,9 @@ export function createTenantStore(config, { client: injectedClient = null } = {}
     async addServer(tenantId, { guildId, guildName }) {
       await ensureRowExists(tenantId);
       const tenant = await this.getTenant(tenantId);
-      const maxServers = Number(tenant?.maxSourceServers || config?.maxSourceServers || 40);
+      const maxServers = Number(
+        config?.maxSourceServers || tenant?.maxSourceServers || 100,
+      );
       const existing = await this.getServers(tenantId);
       if (existing.length >= maxServers && !existing.some((s) => s.guildId === guildId)) {
         throw new Error(`Maximum of ${maxServers} source servers reached.`);

@@ -28,7 +28,7 @@ function createTestHarness() {
         destinationChannelId: existing?.destinationChannelId ?? null,
         destinationChannelName: existing?.destinationChannelName ?? null,
         adminDmUserId: existing?.adminDmUserId ?? null,
-        maxSourceServers: existing?.maxSourceServers ?? 40,
+        maxSourceServers: existing?.maxSourceServers ?? 100,
         monitorDestinationServer: existing?.monitorDestinationServer ?? false,
         ignoreBots: existing?.ignoreBots ?? true,
         hasToken: Boolean(tenantTokens.get(tenantId)),
@@ -193,7 +193,7 @@ function createTestHarness() {
     discordApplicationId: "999999999999999999",
     discordClientSecret: "secret-abc",
     sessionSecret: "test-session-secret-000111222333",
-    maxSourceServers: 40,
+    maxSourceServers: 100,
     port: 0,
   };
 

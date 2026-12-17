@@ -11,7 +11,7 @@ function nowIso() {
   return new Date().toISOString();
 }
 
-export function createMemoryStore({ maxSourceServers = 40 } = {}) {
+export function createMemoryStore({ maxSourceServers = 100 } = {}) {
   /** @type {Map<string, object>} tenantId -> tenant */
   const tenants = new Map();
   /** @type {Map<string, Map<string, object>>} tenantId -> (guildId -> server) */

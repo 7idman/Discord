@@ -6,7 +6,7 @@ Each person:
 
 1. Signs in with **Discord** (normal website login).
 2. Pastes **their own Discord user token** in **Settings → Discord User Token** (saved only for their workspace in Supabase).
-3. Gets **their own** isolated `discord.js-selfbot-v13` connection, monitored servers list (up to 40), destination channel / backup DM, join history, and `/guide` onboarding.
+3. Gets **their own** isolated `discord.js-selfbot-v13` connection, monitored servers list (up to 100), destination channel / backup DM, join history, and `/guide` onboarding.
 
 Users never share tokens or data with each other. Site operators listed in `ADMIN_USER_IDS` can also access the `/admin` Operator Console for fleet metrics, active web/Discord session visibility, kick/remove moderation, and live diagnostic probes.
 
@@ -50,6 +50,7 @@ In the Supabase SQL editor, run every file under `supabase/migrations/` **in fil
 4. `20261208000000_multi_tenant_control_centre.sql`
 5. `20261214000000_per_user_discord_token.sql`
 6. `20261214000001_admin_delete_member_events.sql`
+7. `20261217000000_increase_max_source_servers_100.sql`
 
 You need the **service role** key on the server only (never in the browser). `20261214000001_admin_delete_member_events.sql` grants `delete` on `discord_member_events` to `service_role` so the Operator Console can wipe removed users cleanly.
 

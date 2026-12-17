@@ -35,7 +35,7 @@ ${errBanner}
     <ol class="steps">
       <li><span>Sign in with your Discord account so your workspace stays completely separate from other users.</span></li>
       <li><span>Save your Discord user token in <strong>Settings</strong> to connect your own isolated monitoring client.</span></li>
-      <li><span>Pick your private destination channel and up to <strong>40 source servers</strong>—every join sends a clickable <code>@mention</code> and shows Admin status.</span></li>
+      <li><span>Pick your private destination channel and up to <strong>100 source servers</strong>—every join sends a clickable <code>@mention</code> and shows Admin status.</span></li>
     </ol>
   </div>
 </div>`;
@@ -56,7 +56,7 @@ ${errBanner}
       copy: "Each user gets an isolated workspace powered by Discord OAuth2 and Supabase. Alerts include clickable @mentions and admin status for every new member.",
       items: [
         ["Multi-tenant workspaces", "Isolated per Discord account"],
-        ["Server capacity", "Up to 40 source servers each"],
+        ["Server capacity", "Up to 100 source servers each"],
         ["Joined user tags", "Clickable @mention + user ID"],
         ["Role inspection", "Admin & non-admin alerts"],
       ],
@@ -100,11 +100,11 @@ export function renderGuidePage({ signedIn = false, nonce = "" } = {}) {
   </section>
 
   <section class="panel stack">
-    <h3>2. Your isolated workspace (up to 40 source servers)</h3>
+    <h3>2. Your isolated workspace (up to 100 source servers)</h3>
     <ol class="steps">
       <li><span><strong>Sign in with Discord:</strong> Your servers, destination channel, token, and join logs are private to your account. Other users on this website cannot see or touch your setup.</span></li>
       <li><span><strong>Pick your destination channel:</strong> On the Overview tab, pick your private server and private admin channel (and optionally a Discord User ID for backup DMs).</span></li>
-      <li><span><strong>Monitor up to 40 servers:</strong> Open the Servers tab and click <em>Monitor server</em> for up to 40 source servers your token account belongs to. Any new member who enters those servers triggers an alert with their clickable <code>@mention</code>.</span></li>
+      <li><span><strong>Monitor up to 100 servers:</strong> Open the Servers tab and click <em>Monitor server</em> for up to 100 source servers your token account belongs to. Any new member who enters those servers triggers an alert with their clickable <code>@mention</code>.</span></li>
     </ol>
   </section>
 
@@ -130,7 +130,7 @@ export function renderDashboardPage({
 }) {
   const nav = [
     { id: "overview", label: "Overview", icon: "overview" },
-    { id: "servers", label: "Servers (40)", icon: "servers" },
+    { id: "servers", label: "Servers (100)", icon: "servers" },
     { id: "logs", label: "Join Logs", icon: "logs" },
     { id: "settings", label: "Settings", icon: "settings" },
   ];
@@ -158,7 +158,7 @@ export function renderDashboardPage({
   <div>
     <p class="eyebrow">Workspace</p>
     <h2 id="h-overview">Overview</h2>
-    <p>Choose where alerts drop, monitor up to 40 source servers, and inspect recent joins.</p>
+    <p>Choose where alerts drop, monitor up to 100 source servers, and inspect recent joins.</p>
   </div>
   <div class="actions">
     <a class="btn btn-quiet btn-sm" href="#settings">${icon("settings", "i-sm")}<span>Discord token</span></a>
@@ -190,7 +190,7 @@ export function renderDashboardPage({
       <div class="ro">
         <dt>Monitored servers</dt>
         <dd><span id="roServers">${tenant.monitoredServers.length} / ${tenant.maxSourceServers}</span></dd>
-        <small>Maximum 40 source servers per account</small>
+        <small>Maximum 100 source servers per account</small>
       </div>
       <div class="ro">
         <dt>Joins (last 24h)</dt>

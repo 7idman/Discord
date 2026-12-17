@@ -620,7 +620,7 @@ export function startHealthServer({
         tokenLast4: tenantRow?.tokenLast4 || null,
         clientStatus: effectiveClient.status,
         maxSourceServers:
-          tenantRow?.maxSourceServers || config?.maxSourceServers || 40,
+          config?.maxSourceServers || tenantRow?.maxSourceServers || 100,
         monitoredServers: servers.map((s) => ({
           id: s.guildId,
           name: s.guildName,
@@ -852,7 +852,7 @@ export function startHealthServer({
           joinsLast24h,
           hourlyBuckets,
           maxSourceServers:
-            tenantRow?.maxSourceServers || config?.maxSourceServers || 40,
+            config?.maxSourceServers || tenantRow?.maxSourceServers || 100,
         });
         return;
       }

@@ -1,6 +1,6 @@
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 
-export const MAX_SOURCE_SERVERS_LIMIT = 40;
+export const MAX_SOURCE_SERVERS_LIMIT = 100;
 
 function optionalSnowflake(env, key, errors) {
   const value = env[key]?.trim() ?? "";

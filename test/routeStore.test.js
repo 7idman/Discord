@@ -41,14 +41,14 @@ function createInMemoryDb() {
   };
 }
 
-test("enforces a maximum of 40 automatically monitored source servers in global mode", async () => {
+test("enforces a maximum of 100 automatically monitored source servers in global mode", async () => {
   const store = createRouteStore({ database: createInMemoryDb() });
-  assert.equal(store.maxSourceServers, 40);
+  assert.equal(store.maxSourceServers, 100);
 
   const guilds = [];
-  for (let i = 1; i <= 41; i += 1) {
+  for (let i = 1; i <= 101; i += 1) {
     guilds.push({
-      id: `1000000000000000${String(i).padStart(2, "0")}`,
+      id: `1000000000000000${String(i).padStart(3, "0")}`,
       name: `Server ${i}`,
     });
   }
@@ -70,26 +70,26 @@ test("enforces a maximum of 40 automatically monitored source servers in global 
     includeDestinationServer: false,
   });
 
-  assert.equal(syncResult.activeServers.length, 40);
+  assert.equal(syncResult.activeServers.length, 100);
   assert.equal(syncResult.skippedServers.length, 1);
   assert.equal(syncResult.capacityReached, true);
   assert.equal(store.isGuildMonitored(destinationGuild.id), false);
 
-  const server42 = { id: "200000000000000042", name: "Server 42" };
-  const addFull = await store.registerGuild(server42, {
+  const server102 = { id: "200000000000000102", name: "Server 102" };
+  const addFull = await store.registerGuild(server102, {
     excludedGuildId: destinationGuild.id,
   });
   assert.equal(addFull.status, "capacity_full");
 
   await store.unregisterGuild(guilds[0].id);
-  const addAfterFree = await store.registerGuild(server42, {
+  const addAfterFree = await store.registerGuild(server102, {
     excludedGuildId: destinationGuild.id,
   });
   assert.equal(addAfterFree.status, "added");
-  assert.equal(addAfterFree.count, 40);
+  assert.equal(addAfterFree.count, 100);
 });
 
-test("isolates multi-tenant destinations, 40-server caps, bot filtering, and guild cleanup", async () => {
+test("isolates multi-tenant destinations, 100-server caps, bot filtering, and guild cleanup", async () => {
   const db = createInMemoryDb();
   const store = createRouteStore({ database: db });
 
@@ -112,21 +112,21 @@ test("isolates multi-tenant destinations, 40-server caps, bot filtering, and gui
     ignoreBots: false,
   });
 
-  for (let i = 1; i <= 40; i += 1) {
+  for (let i = 1; i <= 100; i += 1) {
     const res = await store.addTenantServer("tenant-a", {
-      guildId: `3000000000000000${String(i).padStart(2, "0")}`,
+      guildId: `300000000000000${String(i).padStart(3, "0")}`,
       guildName: `Alice Server ${i}`,
     });
     assert.equal(res.status, "added");
   }
 
   const overCap = await store.addTenantServer("tenant-a", {
-    guildId: "300000000000000099",
-    guildName: "Alice Server 41",
+    guildId: "300000000000000999",
+    guildName: "Alice Server 101",
   });
   assert.equal(overCap.status, "capacity_full");
 
-  // Tenant B has its own independent 40-server quota and watches Server 1 too.
+  // Tenant B has its own independent 100-server quota and watches Server 1 too.
   const bobAdd = await store.addTenantServer("tenant-b", {
     guildId: "300000000000000001",
     guildName: "Shared Community",
@@ -161,13 +161,13 @@ test("isolates multi-tenant destinations, 40-server caps, bot filtering, and gui
   // Reloading from database preserves tenant isolation.
   const reloadedStore = createRouteStore({ database: db });
   await reloadedStore.refresh();
-  assert.equal(reloadedStore.getTenant("tenant-a").monitoredServers.length, 40);
+  assert.equal(reloadedStore.getTenant("tenant-a").monitoredServers.length, 100);
   assert.equal(reloadedStore.getTenant("tenant-b").monitoredServers.length, 1);
 
   const cleaned = await reloadedStore.removeGuildFromAllTenants(
     "300000000000000001",
   );
   assert.deepEqual(cleaned.sort(), ["tenant-a", "tenant-b"]);
-  assert.equal(reloadedStore.getTenant("tenant-a").monitoredServers.length, 39);
+  assert.equal(reloadedStore.getTenant("tenant-a").monitoredServers.length, 99);
   assert.equal(reloadedStore.getTenant("tenant-b").monitoredServers.length, 0);
 });

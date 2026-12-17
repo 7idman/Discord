@@ -32,7 +32,7 @@ test("checks all tables, inserts events, and manages global and multi-tenant dat
     destination_channel_id: "333333333333333333",
     destination_channel_name: "admins-private",
     admin_dm_user_id: null,
-    max_source_servers: 40,
+    max_source_servers: 100,
     monitor_destination_server: false,
     ignore_bots: true,
     created_at: "2026-12-08T00:00:00Z",

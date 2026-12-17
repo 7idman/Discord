@@ -76,7 +76,7 @@ Discord does not allow bots/self-bots into normal Group DMs the same way; a priv
 ## Choose servers to monitor
 
 1. Open **Servers**.
-2. Add servers you want to watch (up to 40).
+2. Add servers you want to watch (up to 100).
 3. The Discord account behind your user token must already be a member of those servers.
 
 Only joins on servers you added are stored for **your** workspace.

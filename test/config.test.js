@@ -9,7 +9,7 @@ const validEnv = {
   SESSION_SECRET: "super-long-session-secret-value-123456",
   SUPABASE_URL: "https://example.supabase.co",
   SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
-  MAX_SOURCE_SERVERS: "40",
+  MAX_SOURCE_SERVERS: "100",
   MONITOR_DESTINATION_SERVER: "false",
   IGNORE_BOTS: "true",
   PORT: "3000",
@@ -26,7 +26,7 @@ test("loads and normalizes a valid configuration", () => {
   assert.equal(config.sessionSecret, validEnv.SESSION_SECRET);
   assert.equal(config.supabaseUrl, validEnv.SUPABASE_URL);
   assert.equal(config.supabaseServiceRoleKey, validEnv.SUPABASE_SERVICE_ROLE_KEY);
-  assert.equal(config.maxSourceServers, 40);
+  assert.equal(config.maxSourceServers, 100);
   assert.equal(config.monitorDestinationServer, false);
   assert.equal(config.ignoreBots, true);
   assert.equal(config.port, 3000);
@@ -49,7 +49,7 @@ test("derives publicBaseUrl from RAILWAY_PUBLIC_DOMAIN and defaults optional fie
   });
 
   assert.equal(config.publicBaseUrl, "https://my-bot.up.railway.app");
-  assert.equal(config.maxSourceServers, 40);
+  assert.equal(config.maxSourceServers, 100);
   assert.equal(config.monitorDestinationServer, false);
   assert.equal(config.ignoreBots, true);
   assert.equal(config.port, 3000);
@@ -64,7 +64,7 @@ test("rejects missing OAuth/session secrets and malformed Discord IDs, booleans,
         DISCORD_CLIENT_SECRET: "",
         SESSION_SECRET: "short",
         PUBLIC_BASE_URL: "ftp://invalid.example.com",
-        MAX_SOURCE_SERVERS: "41",
+        MAX_SOURCE_SERVERS: "101",
         MONITOR_DESTINATION_SERVER: "maybe",
         IGNORE_BOTS: "sometimes",
         SUPABASE_URL: "not-a-url",
